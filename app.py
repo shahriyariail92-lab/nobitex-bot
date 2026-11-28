@@ -504,20 +504,19 @@ if adx and adx < 25 and not radar_force_long and not radar_force_short:
         last_adx_log_time = time.time()
     time.sleep(5)
     continue
+if strategy == "ema":
+    ema9 = calculate_ema(close_prices, 9)
+    ema21 = calculate_ema(close_prices, 21)
+    supertrend = calculate_supertrend(ohlc['high'], ohlc['low'], close_prices)
+    if ema9 and ema21 and supertrend:
+        if ema9 > ema21 and supertrend == 1: signal = "long"
+        elif ema9 < ema21 and supertrend == -1: signal = "short"
                             
-                            if strategy == "ema":
-                                ema9 = calculate_ema(close_prices, 9)
-                                ema21 = calculate_ema(close_prices, 21)
-                                supertrend = calculate_supertrend(ohlc['high'], ohlc['low'], close_prices)
-                                if ema9 and ema21 and supertrend:
-                                    if ema9 > ema21 and supertrend == 1: signal = "long"
-                                    elif ema9 < ema21 and supertrend == -1: signal = "short"
-                            
-                            elif strategy == "macd":
-                                macd_line, signal_line = calculate_macd(close_prices)
-                                if macd_line and signal_line:
-                                    if macd_line > signal_line: signal = "long"
-                                    elif macd_line < signal_line: signal = "short"
+elif strategy == "macd":
+    macd_line, signal_line = calculate_macd(close_prices)
+    if macd_line and signal_line:
+        if macd_line > signal_line: signal = "long"
+        elif macd_line < signal_line: signal = "short"
 
                             if radar_force_short: signal = "short"
                             elif radar_force_long: signal = "long"
