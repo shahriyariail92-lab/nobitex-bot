@@ -104,7 +104,9 @@ with app.app_context():
         db.session.commit()
 
 radar_memory = {} 
+mtf_cache = {}
 
+# ================= توابع کمکی =================
 def add_log(message):
     state = get_state()
     timestamp = time.strftime("%H:%M:%S")
@@ -194,6 +196,7 @@ def execute_nobitex_order(order_type, amount, price=0):
         add_log(f"❌ خطای ارتباط: {e}")
         return False
 
+# ================= اندیکاتورها =================
 def calculate_ema(prices, period):
     if len(prices) < period: return None
     multiplier = 2 / (period + 1)
@@ -249,6 +252,56 @@ def calculate_adx(highs, lows, closes, period=14):
     dx = abs(plus_di - minus_di) / (plus_di + minus_di) * 100 if (plus_di + minus_di) > 0 else 0
     return dx
 
+# ================= 🆕 تحلیل چند تایم‌فریمی با کش =================
+def get_mtf_trend(symbol):
+    global mtf_cache
+    current_time = time.time()
+    
+    if symbol in mtf_cache and (current_time - mtf_cache[symbol]['time'] < 900):
+        return mtf_cache[symbol]['trend']
+    
+    trend = "neutral"
+    try:
+        ohlc_1d = get_ohlc_data(symbol=symbol, resolution=1440, limit=50)
+        ohlc_4h = get_ohlc_data(symbol=symbol, resolution=240, limit=50)
+        ohlc_15m = get_ohlc_data(symbol=symbol, resolution=15, limit=50)
+
+        if ohlc_1d and ohlc_4h and ohlc_15m:
+            close_1d = ohlc_1d['close'][-1]
+            ema50_1d = calculate_ema(ohlc_1d['close'], 50)
+            
+            close_4h = ohlc_4h['close'][-1]
+            ema21_4h = calculate_ema(ohlc_4h['close'], 21)
+            ema50_4h = calculate_ema(ohlc_4h['close'], 50)
+            
+            close_15m = ohlc_15m['close'][-1]
+            ema9_15m = calculate_ema(ohlc_15m['close'], 9)
+            
+            daily_bullish = ema50_1d and (close_1d > ema50_1d)
+            h4_bullish = ema21_4h and ema50_4h and (close_4h > ema50_4h and ema21_4h > ema50_4h)
+            m15_bullish = ema9_15m and (close_15m > ema9_15m)
+            
+            daily_bearish = ema50_1d and (close_1d < ema50_1d)
+            h4_bearish = ema21_4h and ema50_4h and (close_4h < ema50_4h and ema21_4h < ema50_4h)
+            m15_bearish = ema9_15m and (close_15m < ema9_15m)
+
+            if daily_bullish and h4_bullish and m15_bullish:
+                trend = "strong_bullish"
+            elif daily_bearish and h4_bearish and m15_bearish:
+                trend = "strong_bearish"
+            elif daily_bullish and h4_bullish:
+                trend = "bullish"
+            elif daily_bearish and h4_bearish:
+                trend = "bearish"
+                
+            mtf_cache[symbol] = {'trend': trend, 'time': current_time}
+            
+    except Exception as e:
+        print(f"MTF Error: {e}")
+        
+    return trend
+
+# ================= اسکنر پامپ و دامپ نوبیتکس =================
 def perform_pump_dump_scan():
     global radar_memory
     symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT"]
@@ -319,6 +372,7 @@ def perform_pump_dump_scan():
         except Exception as e: print(f"Error scanning {sym}: {e}")
     return results
 
+# ================= ربات معامله‌گر =================
 def bot_logic_loop():
     last_squeeze_log_time = 0 
     last_adx_log_time = 0     
@@ -398,6 +452,17 @@ def bot_logic_loop():
                             elif radar_force_long: signal = "long"
 
                             if signal and atr:
+                                # 🆕 فیلتر MTF
+                                mtf_trend = get_mtf_trend(current_symbol)
+                                if signal == "long" and ("bearish" in mtf_trend):
+                                    add_log(f"🛑 MTF Reject: LONG ignored. 1D/4H Trend is {mtf_trend}.")
+                                    time.sleep(5)
+                                    continue
+                                if signal == "short" and ("bullish" in mtf_trend):
+                                    add_log(f"🛑 MTF Reject: SHORT ignored. 1D/4H Trend is {mtf_trend}.")
+                                    time.sleep(5)
+                                    continue
+
                                 balance = get_account_balance()
                                 if signal == "long":
                                     sl_price = current_price - (atr * 2.0) 
@@ -484,6 +549,7 @@ def bot_logic_loop():
                 except Exception as e: add_log(f"Loop Error: {e}")
         time.sleep(5)
 
+# ================= ترد ۲: اسکنر خودکار پامپ و دامپ =================
 last_alerts = {} 
 def pump_dump_auto_loop():
     time.sleep(30) 
@@ -501,6 +567,7 @@ def pump_dump_auto_loop():
         except Exception as e: print(f"Pump Dump Loop Error: {e}")
         time.sleep(300) 
 
+# ================= اجرای تردها =================
 threads_started = False
 @app.before_request
 def start_background_threads():
@@ -510,6 +577,7 @@ def start_background_threads():
         threading.Thread(target=pump_dump_auto_loop, daemon=True).start()
         threads_started = True
 
+# ================= API Routes =================
 @app.route('/status', methods=['GET'])
 def get_status():
     state = get_state()
@@ -614,6 +682,41 @@ def close_position():
 def api_scan_pump_dump():
     return jsonify(perform_pump_dump_scan())
 
+# 🆕 API اسکنر بایننس
+@app.route('/scan_binance', methods=['GET'])
+def scan_binance():
+    try:
+        url = "https://api.binance.com/api/v3/ticker/24hr"
+        res = requests.get(url, timeout=10)
+        data = res.json()
+        
+        nobitex_symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "BNBUSDT", "TRXUSDT", "LTCUSDT", "DOTUSDT", "SHIBUSDT", "AVAXUSDT", "LINKUSDT", "MATICUSDT", "UNIUSDT", "ATOMUSDT", "ETCUSDT", "XLMUSDT", "FILUSDT", "APTUSDT"]
+        
+        usdt_pairs = []
+        for item in data:
+            symbol = item['symbol']
+            if symbol.endswith('USDT') and not symbol.endswith('UPUSDT') and not symbol.endswith('DOWNUSDT'):
+                if symbol in nobitex_symbols or float(item['quoteVolume']) > 50000000: 
+                    usdt_pairs.append({
+                        "symbol": symbol.replace("USDT", ""),
+                        "full_symbol": symbol,
+                        "price": float(item['lastPrice']),
+                        "change_24h": float(item['priceChangePercent']),
+                        "volume": float(item['quoteVolume'])
+                    })
+        
+        usdt_pairs.sort(key=lambda x: x['change_24h'], reverse=True)
+        gainers = usdt_pairs[:5]
+        losers = usdt_pairs[-5:]
+        losers.reverse()
+
+        return jsonify({
+            "gainers": gainers,
+            "losers": losers
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
 @app.route('/analyze', methods=['POST', 'OPTIONS'])
 def analyze_chart():
     if request.method == 'OPTIONS': return jsonify({"status": "ok"}), 200
@@ -647,43 +750,6 @@ def analyze_chart():
         if ai_text: return jsonify({"analysis": ai_text})
         return jsonify({"error": "AI Failed"}), 500
     except Exception as e: return jsonify({"error": str(e)}), 500
-# ================= 🆕 اسکنر حرفه‌ای بایننس (برای پیدا کردن ارزهای در صدر) =================
-@app.route('/scan_binance', methods=['GET'])
-def scan_binance():
-    try:
-        # دریافت اطلاعات 24 ساعته از بایننس
-        url = "https://api.binance.com/api/v3/ticker/24hr"
-        res = requests.get(url, timeout=10)
-        data = res.json()
-        
-        # لیست ارزهای موجود در نوبیتکس (برای تطبیق)
-        nobitex_symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "BNBUSDT", "TRXUSDT", "LTCUSDT", "DOTUSDT", "SHIBUSDT", "AVAXUSDT", "LINKUSDT", "MATICUSDT", "UNIUSDT", "ATOMUSDT", "ETCUSDT", "XLMUSDT", "FILUSDT", "APTUSDT"]
-        
-        usdt_pairs = []
-        for item in data:
-            symbol = item['symbol']
-            if symbol.endswith('USDT') and not symbol.endswith('UPUSDT') and not symbol.endswith('DOWNUSDT'):
-                # فقط ارزهایی که در نوبیتکس هم هستند یا ارزهای معتبر بایننس با حجم بالا
-                if symbol in nobitex_symbols or float(item['quoteVolume']) > 50000000: 
-                    usdt_pairs.append({
-                        "symbol": symbol.replace("USDT", ""),
-                        "full_symbol": symbol,
-                        "price": float(item['lastPrice']),
-                        "change_24h": float(item['priceChangePercent']),
-                        "volume": float(item['quoteVolume'])
-                    })
-        
-        # مرتب‌سازی بر اساس بیشترین رشد و افت
-        usdt_pairs.sort(key=lambda x: x['change_24h'], reverse=True)
-        gainers = usdt_pairs[:5]
-        losers = usdt_pairs[-5:]
-        losers.reverse() # بیشترین افت در ابتدا
 
-        return jsonify({
-            "gainers": gainers,
-            "losers": losers
-        })
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
