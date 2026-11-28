@@ -647,6 +647,43 @@ def analyze_chart():
         if ai_text: return jsonify({"analysis": ai_text})
         return jsonify({"error": "AI Failed"}), 500
     except Exception as e: return jsonify({"error": str(e)}), 500
+# ================= 🆕 اسکنر حرفه‌ای بایننس (برای پیدا کردن ارزهای در صدر) =================
+@app.route('/scan_binance', methods=['GET'])
+def scan_binance():
+    try:
+        # دریافت اطلاعات 24 ساعته از بایننس
+        url = "https://api.binance.com/api/v3/ticker/24hr"
+        res = requests.get(url, timeout=10)
+        data = res.json()
+        
+        # لیست ارزهای موجود در نوبیتکس (برای تطبیق)
+        nobitex_symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "BNBUSDT", "TRXUSDT", "LTCUSDT", "DOTUSDT", "SHIBUSDT", "AVAXUSDT", "LINKUSDT", "MATICUSDT", "UNIUSDT", "ATOMUSDT", "ETCUSDT", "XLMUSDT", "FILUSDT", "APTUSDT"]
+        
+        usdt_pairs = []
+        for item in data:
+            symbol = item['symbol']
+            if symbol.endswith('USDT') and not symbol.endswith('UPUSDT') and not symbol.endswith('DOWNUSDT'):
+                # فقط ارزهایی که در نوبیتکس هم هستند یا ارزهای معتبر بایننس با حجم بالا
+                if symbol in nobitex_symbols or float(item['quoteVolume']) > 50000000: 
+                    usdt_pairs.append({
+                        "symbol": symbol.replace("USDT", ""),
+                        "full_symbol": symbol,
+                        "price": float(item['lastPrice']),
+                        "change_24h": float(item['priceChangePercent']),
+                        "volume": float(item['quoteVolume'])
+                    })
+        
+        # مرتب‌سازی بر اساس بیشترین رشد و افت
+        usdt_pairs.sort(key=lambda x: x['change_24h'], reverse=True)
+        gainers = usdt_pairs[:5]
+        losers = usdt_pairs[-5:]
+        losers.reverse() # بیشترین افت در ابتدا
 
+        return jsonify({
+            "gainers": gainers,
+            "losers": losers
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
