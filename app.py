@@ -29,7 +29,7 @@ TEST_MODE = True
 RISK_PER_TRADE_PERCENT = 0.02
 DAILY_DRAWDOWN_LIMIT = -3.0 
 FEE_PERCENT = 0.5 
-MAX_CONSECUTIVE_LOSSES = 3 # 🆕 حداکثر ضرر متوالی
+MAX_CONSECUTIVE_LOSSES = 3
 
 GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '').strip()
 if GEMINI_API_KEY: gemini_client = genai.Client(api_key=GEMINI_API_KEY)
@@ -64,7 +64,7 @@ class BotState(db.Model):
     active_symbol = db.Column(db.String(20), default="BTCUSDT") 
     active_strategy = db.Column(db.String(20), default="ema")
     daily_pnl_percent = db.Column(db.Float, default=0.0) 
-    consecutive_losses = db.Column(db.Integer, default=0) # 🆕 شمارش ضرر متوالی
+    consecutive_losses = db.Column(db.Integer, default=0)
     last_reset_date = db.Column(db.String(20), default="") 
     logs = db.Column(db.Text, default="[System] Database initialized.")
 
@@ -89,27 +89,22 @@ def get_state():
 with app.app_context():
     try:
         db.create_all()
-        # تست خواندن جدول برای بررسی اینکه آیا ستون‌های جدید وجود دارند یا نه
         BotState.query.first()
     except Exception as e:
         print(f"Schema mismatch detected: {e}. Recreating BotState table...")
         try:
-            # اگر جدول قدیمی بود، فقط جدول وضعیت را پاک و مجدد می‌سازیم
             BotState.__table__.drop(db.engine)
             db.create_all()
             print("BotState table successfully recreated.")
         except Exception as drop_e:
             print(f"Failed to recreate table: {drop_e}")
             
-    # مقداردهی اولیه
     if not BotState.query.first():
         db.session.add(BotState())
         db.session.commit()
 
-# ================= حافظه اشتراکی رادار =================
 radar_memory = {} 
 
-# ================= توابع کمکی =================
 def add_log(message):
     state = get_state()
     timestamp = time.strftime("%H:%M:%S")
@@ -199,7 +194,6 @@ def execute_nobitex_order(order_type, amount, price=0):
         add_log(f"❌ خطای ارتباط: {e}")
         return False
 
-# ================= اندیکاتورها =================
 def calculate_ema(prices, period):
     if len(prices) < period: return None
     multiplier = 2 / (period + 1)
@@ -255,7 +249,6 @@ def calculate_adx(highs, lows, closes, period=14):
     dx = abs(plus_di - minus_di) / (plus_di + minus_di) * 100 if (plus_di + minus_di) > 0 else 0
     return dx
 
-# ================= هسته اسکنر پامپ و دامپ =================
 def perform_pump_dump_scan():
     global radar_memory
     symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT"]
@@ -326,7 +319,6 @@ def perform_pump_dump_scan():
         except Exception as e: print(f"Error scanning {sym}: {e}")
     return results
 
-# ================= ترد ۱: ربات معامله‌گر =================
 def bot_logic_loop():
     last_squeeze_log_time = 0 
     last_adx_log_time = 0     
@@ -341,7 +333,6 @@ def bot_logic_loop():
                 db.session.commit()
                 add_log("Daily PnL and Loss Counter Reset to 0%.")
             
-            # ترمز اضطراری روزانه
             if state.daily_pnl_percent <= DAILY_DRAWDOWN_LIMIT:
                 if state.is_active:
                     state.is_active = False
@@ -349,7 +340,6 @@ def bot_logic_loop():
                     add_log("CIRCUIT BREAKER TRIGGERED! Daily loss limit reached.")
                     send_bale_notification("ربات معامله‌گر: ترمز اضطراری (ضرر روزانه) فعال شد! ربات خاموش شد.")
             
-            # ترمز اضطراری ضررهای متوالی
             if state.consecutive_losses >= MAX_CONSECUTIVE_LOSSES:
                 if state.is_active:
                     state.is_active = False
@@ -376,17 +366,15 @@ def bot_logic_loop():
                             atr = calculate_atr(ohlc['high'], ohlc['low'], close_prices, 14)
                             adx = calculate_adx(ohlc['high'], ohlc['low'], close_prices, 14)
                             
-                            # فیلتر جدید: اگر بازار در حالت فشردگی است، معامله نکن
                             if is_radar_fresh and "فشردگی" in radar_signal["status"] and not radar_force_long and not radar_force_short:
-                                if time.time() - last_squeeze_log_time > 300: # هر ۵ دقیقه یکبار لاگ بده
+                                if time.time() - last_squeeze_log_time > 300:
                                     add_log("Market is ranging (Squeeze). Skipping trade to avoid whipsaw.")
                                     last_squeeze_log_time = time.time()
                                 time.sleep(5)
                                 continue
 
-                            # فیلتر ADX: اگر روند ضعیف است (زیر ۲۵)، معامله نکن
                             if adx and adx < 25 and not radar_force_long and not radar_force_short:
-                                if time.time() - last_adx_log_time > 300: # هر ۵ دقیقه یکبار لاگ بده
+                                if time.time() - last_adx_log_time > 300:
                                     add_log(f"ADX is weak ({adx:.2f}). Ranging market. Skipping trade.")
                                     last_adx_log_time = time.time()
                                 time.sleep(5)
@@ -495,120 +483,7 @@ def bot_logic_loop():
 
                 except Exception as e: add_log(f"Loop Error: {e}")
         time.sleep(5)
-    continue
 
-# فیلتر ADX: اگر روند ضعیف است (زیر ۲۵)، معامله نکن
-if adx and adx < 25 and not radar_force_long and not radar_force_short:
-    if time.time() - last_adx_log_time > 300: # هر ۵ دقیقه یکبار لاگ بده
-        add_log(f"ADX is weak ({adx:.2f}). Ranging market. Skipping trade.")
-        last_adx_log_time = time.time()
-    time.sleep(5)
-    continue
-if strategy == "ema":
-    ema9 = calculate_ema(close_prices, 9)
-    ema21 = calculate_ema(close_prices, 21)
-    supertrend = calculate_supertrend(ohlc['high'], ohlc['low'], close_prices)
-    if ema9 and ema21 and supertrend:
-        if ema9 > ema21 and supertrend == 1: signal = "long"
-        elif ema9 < ema21 and supertrend == -1: signal = "short"
-                            
-elif strategy == "macd":
-    macd_line, signal_line = calculate_macd(close_prices)
-    if macd_line and signal_line:
-        if macd_line > signal_line: signal = "long"
-        elif macd_line < signal_line: signal = "short"
-
-                            if radar_force_short: signal = "short"
-                            elif radar_force_long: signal = "long"
-
-                            if signal and atr:
-                                balance = get_account_balance()
-                                if signal == "long":
-                                    sl_price = current_price - (atr * 2.0) # 🆕 حد ضرر بازتر شد
-                                    size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
-                                    if size > 0 and execute_nobitex_order("buy", size, current_price):
-                                        state.in_position = True
-                                        state.position_type = "long"
-                                        state.entry_price = current_price
-                                        state.stop_loss = sl_price
-                                        state.take_profit = current_price + (atr * 3)
-                                        state.position_size = size
-                                        db.session.commit()
-                                        msg = f"ربات: LONG {current_symbol} باز شد! (استراتژی: {strategy.upper()})"
-                                        add_log(msg)
-                                        send_bale_notification(msg)
-                                elif signal == "short":
-                                    sl_price = current_price + (atr * 2.0) # 🆕 حد ضرر بازتر شد
-                                    size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
-                                    if size > 0 and execute_nobitex_order("sell", size, current_price):
-                                        state.in_position = True
-                                        state.position_type = "short"
-                                        state.entry_price = current_price
-                                        state.stop_loss = sl_price
-                                        state.take_profit = current_price - (atr * 3)
-                                        state.position_size = size
-                                        db.session.commit()
-                                        msg = f"ربات: SHORT {current_symbol} باز شد! (استراتژی: {strategy.upper()})"
-                                        add_log(msg)
-                                        send_bale_notification(msg)
-                            
-                            else: add_log("Analyzing " + current_symbol + "... Waiting for signal.")
-
-                        elif state.in_position:
-                            atr = calculate_atr(ohlc['high'], ohlc['low'], close_prices, 14)
-                            if state.position_type == "long":
-                                if current_price > state.entry_price * 1.015 and state.stop_loss < state.entry_price:
-                                    state.stop_loss = state.entry_price
-                                    db.session.commit()
-                                    add_log("Trailing Stop: SL moved to Breakeven (Long)")
-                                if atr:
-                                    new_sl = current_price - (atr * 2.0) # 🆕 هماهنگ با حد ضرر اولیه
-                                    if new_sl > state.stop_loss and current_price > state.entry_price:
-                                        state.stop_loss = new_sl
-                                        db.session.commit()
-                                        add_log("Trailing Stop updated (Long)")
-                            elif state.position_type == "short":
-                                if current_price < state.entry_price * 0.985 and state.stop_loss > state.entry_price:
-                                    state.stop_loss = state.entry_price
-                                    db.session.commit()
-                                    add_log("Trailing Stop: SL moved to Breakeven (Short)")
-                                if atr:
-                                    new_sl = current_price + (atr * 2.0) # 🆕 هماهنگ با حد ضرر اولیه
-                                    if new_sl < state.stop_loss and current_price < state.entry_price:
-                                        state.stop_loss = new_sl
-                                        db.session.commit()
-                                        add_log("Trailing Stop updated (Short)")
-
-                            if (state.position_type == "long" and current_price <= state.stop_loss) or \
-                               (state.position_type == "short" and current_price >= state.stop_loss):
-                                if execute_nobitex_order("sell" if state.position_type == "long" else "buy", state.position_size, current_price):
-                                    raw_pnl = ((current_price - state.entry_price) / state.entry_price) * 100 if state.position_type == "long" else ((state.entry_price - current_price) / state.entry_price) * 100
-                                    pnl = raw_pnl - FEE_PERCENT 
-                                    db.session.add(TradeHistory(symbol=current_symbol, trade_type=state.position_type, entry_price=state.entry_price, exit_price=current_price, pnl_percent=pnl, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")))
-                                    add_log("STOP LOSS HIT! PnL: " + str(round(pnl, 2)) + "%")
-                                    send_bale_notification(f"ربات: حد ضرر فعال شد. (PnL: {round(pnl, 2)}%)")
-                                    state.in_position = False
-                                    state.daily_pnl_percent += pnl 
-                                    state.consecutive_losses += 1
-                                    db.session.commit()
-                            
-                            elif (state.position_type == "long" and current_price >= state.take_profit) or \
-                                 (state.position_type == "short" and current_price <= state.take_profit):
-                                if execute_nobitex_order("sell" if state.position_type == "long" else "buy", state.position_size, current_price):
-                                    raw_pnl = ((current_price - state.entry_price) / state.entry_price) * 100 if state.position_type == "long" else ((state.entry_price - current_price) / state.entry_price) * 100
-                                    pnl = raw_pnl - FEE_PERCENT
-                                    db.session.add(TradeHistory(symbol=current_symbol, trade_type=state.position_type, entry_price=state.entry_price, exit_price=current_price, pnl_percent=pnl, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")))
-                                    add_log("TAKE PROFIT HIT! PnL: " + str(round(pnl, 2)) + "%")
-                                    send_bale_notification(f"ربات: حد سود فعال شد. (PnL: {round(pnl, 2)}%)")
-                                    state.in_position = False
-                                    state.daily_pnl_percent += pnl 
-                                    state.consecutive_losses = 0
-                                    db.session.commit()
-
-                except Exception as e: add_log(f"Loop Error: {e}")
-        time.sleep(5)
-
-# ================= ترد ۲: اسکنر خودکار پامپ و دامپ =================
 last_alerts = {} 
 def pump_dump_auto_loop():
     time.sleep(30) 
@@ -626,7 +501,6 @@ def pump_dump_auto_loop():
         except Exception as e: print(f"Pump Dump Loop Error: {e}")
         time.sleep(300) 
 
-# ================= اجرای تردها =================
 threads_started = False
 @app.before_request
 def start_background_threads():
@@ -636,7 +510,6 @@ def start_background_threads():
         threading.Thread(target=pump_dump_auto_loop, daemon=True).start()
         threads_started = True
 
-# ================= API Routes =================
 @app.route('/status', methods=['GET'])
 def get_status():
     state = get_state()
@@ -668,8 +541,8 @@ def get_journal():
             {
                 "symbol": t.symbol, 
                 "type": t.trade_type, 
-                "entry": str(t.entry_price), # 🆕 تبدیل به رشته برای حفظ دقت اعشار
-                "exit": str(t.exit_price),   # 🆕 تبدیل به رشته برای حفظ دقت اعشار
+                "entry": str(t.entry_price), 
+                "exit": str(t.exit_price),   
                 "pnl": round(t.pnl_percent, 2), 
                 "date": t.date
             } for t in trades
@@ -692,7 +565,6 @@ def toggle_bot():
     add_log("User turned the bot " + ("ON" if state.is_active else "OFF"))
     return jsonify({"status": "success", "is_active": state.is_active})
 
-# 🆕 مسیر جدید برای ریست کردن ترمز اضطراری
 @app.route('/reset_breaker', methods=['POST'])
 def reset_breaker():
     state = get_state()
