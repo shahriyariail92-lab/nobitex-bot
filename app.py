@@ -328,8 +328,8 @@ def perform_pump_dump_scan():
 
 # ================= ترد ۱: ربات معامله‌گر =================
 def bot_logic_loop():
-    last_squeeze_log_time = 0 # 🆕 اضافه شود
-    last_adx_log_time = 0     # 🆕 اضافه شود
+    last_squeeze_log_time = 0 
+    last_adx_log_time = 0     
     while True:
         with app.app_context():
             state = get_state()
@@ -376,12 +376,125 @@ def bot_logic_loop():
                             atr = calculate_atr(ohlc['high'], ohlc['low'], close_prices, 14)
                             adx = calculate_adx(ohlc['high'], ohlc['low'], close_prices, 14)
                             
-# 🆕 فیلتر جدید: اگر بازار در حالت فشردگی است، معامله نکن
-if is_radar_fresh and "فشردگی" in radar_signal["status"] and not radar_force_long and not radar_force_short:
-    if time.time() - last_squeeze_log_time > 300: # هر ۵ دقیقه یکبار لاگ بده
-        add_log("Market is ranging (Squeeze). Skipping trade to avoid whipsaw.")
-        last_squeeze_log_time = time.time()
-    time.sleep(5)
+                            # فیلتر جدید: اگر بازار در حالت فشردگی است، معامله نکن
+                            if is_radar_fresh and "فشردگی" in radar_signal["status"] and not radar_force_long and not radar_force_short:
+                                if time.time() - last_squeeze_log_time > 300: # هر ۵ دقیقه یکبار لاگ بده
+                                    add_log("Market is ranging (Squeeze). Skipping trade to avoid whipsaw.")
+                                    last_squeeze_log_time = time.time()
+                                time.sleep(5)
+                                continue
+
+                            # فیلتر ADX: اگر روند ضعیف است (زیر ۲۵)، معامله نکن
+                            if adx and adx < 25 and not radar_force_long and not radar_force_short:
+                                if time.time() - last_adx_log_time > 300: # هر ۵ دقیقه یکبار لاگ بده
+                                    add_log(f"ADX is weak ({adx:.2f}). Ranging market. Skipping trade.")
+                                    last_adx_log_time = time.time()
+                                time.sleep(5)
+                                continue
+                            
+                            if strategy == "ema":
+                                ema9 = calculate_ema(close_prices, 9)
+                                ema21 = calculate_ema(close_prices, 21)
+                                supertrend = calculate_supertrend(ohlc['high'], ohlc['low'], close_prices)
+                                if ema9 and ema21 and supertrend:
+                                    if ema9 > ema21 and supertrend == 1: signal = "long"
+                                    elif ema9 < ema21 and supertrend == -1: signal = "short"
+                            
+                            elif strategy == "macd":
+                                macd_line, signal_line = calculate_macd(close_prices)
+                                if macd_line and signal_line:
+                                    if macd_line > signal_line: signal = "long"
+                                    elif macd_line < signal_line: signal = "short"
+
+                            if radar_force_short: signal = "short"
+                            elif radar_force_long: signal = "long"
+
+                            if signal and atr:
+                                balance = get_account_balance()
+                                if signal == "long":
+                                    sl_price = current_price - (atr * 2.0) 
+                                    size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
+                                    if size > 0 and execute_nobitex_order("buy", size, current_price):
+                                        state.in_position = True
+                                        state.position_type = "long"
+                                        state.entry_price = current_price
+                                        state.stop_loss = sl_price
+                                        state.take_profit = current_price + (atr * 3)
+                                        state.position_size = size
+                                        db.session.commit()
+                                        msg = f"ربات: LONG {current_symbol} باز شد! (استراتژی: {strategy.upper()})"
+                                        add_log(msg)
+                                        send_bale_notification(msg)
+                                elif signal == "short":
+                                    sl_price = current_price + (atr * 2.0) 
+                                    size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
+                                    if size > 0 and execute_nobitex_order("sell", size, current_price):
+                                        state.in_position = True
+                                        state.position_type = "short"
+                                        state.entry_price = current_price
+                                        state.stop_loss = sl_price
+                                        state.take_profit = current_price - (atr * 3)
+                                        state.position_size = size
+                                        db.session.commit()
+                                        msg = f"ربات: SHORT {current_symbol} باز شد! (استراتژی: {strategy.upper()})"
+                                        add_log(msg)
+                                        send_bale_notification(msg)
+                            
+                            else: add_log("Analyzing " + current_symbol + "... Waiting for signal.")
+
+                        elif state.in_position:
+                            atr = calculate_atr(ohlc['high'], ohlc['low'], close_prices, 14)
+                            if state.position_type == "long":
+                                if current_price > state.entry_price * 1.015 and state.stop_loss < state.entry_price:
+                                    state.stop_loss = state.entry_price
+                                    db.session.commit()
+                                    add_log("Trailing Stop: SL moved to Breakeven (Long)")
+                                if atr:
+                                    new_sl = current_price - (atr * 2.0) 
+                                    if new_sl > state.stop_loss and current_price > state.entry_price:
+                                        state.stop_loss = new_sl
+                                        db.session.commit()
+                                        add_log("Trailing Stop updated (Long)")
+                            elif state.position_type == "short":
+                                if current_price < state.entry_price * 0.985 and state.stop_loss > state.entry_price:
+                                    state.stop_loss = state.entry_price
+                                    db.session.commit()
+                                    add_log("Trailing Stop: SL moved to Breakeven (Short)")
+                                if atr:
+                                    new_sl = current_price + (atr * 2.0) 
+                                    if new_sl < state.stop_loss and current_price < state.entry_price:
+                                        state.stop_loss = new_sl
+                                        db.session.commit()
+                                        add_log("Trailing Stop updated (Short)")
+
+                            if (state.position_type == "long" and current_price <= state.stop_loss) or \
+                               (state.position_type == "short" and current_price >= state.stop_loss):
+                                if execute_nobitex_order("sell" if state.position_type == "long" else "buy", state.position_size, current_price):
+                                    raw_pnl = ((current_price - state.entry_price) / state.entry_price) * 100 if state.position_type == "long" else ((state.entry_price - current_price) / state.entry_price) * 100
+                                    pnl = raw_pnl - FEE_PERCENT 
+                                    db.session.add(TradeHistory(symbol=current_symbol, trade_type=state.position_type, entry_price=state.entry_price, exit_price=current_price, pnl_percent=pnl, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")))
+                                    add_log("STOP LOSS HIT! PnL: " + str(round(pnl, 2)) + "%")
+                                    send_bale_notification(f"ربات: حد ضرر فعال شد. (PnL: {round(pnl, 2)}%)")
+                                    state.in_position = False
+                                    state.daily_pnl_percent += pnl 
+                                    state.consecutive_losses += 1
+                                    db.session.commit()
+                            
+                            elif (state.position_type == "long" and current_price >= state.take_profit) or \
+                                 (state.position_type == "short" and current_price <= state.take_profit):
+                                if execute_nobitex_order("sell" if state.position_type == "long" else "buy", state.position_size, current_price):
+                                    raw_pnl = ((current_price - state.entry_price) / state.entry_price) * 100 if state.position_type == "long" else ((state.entry_price - current_price) / state.entry_price) * 100
+                                    pnl = raw_pnl - FEE_PERCENT
+                                    db.session.add(TradeHistory(symbol=current_symbol, trade_type=state.position_type, entry_price=state.entry_price, exit_price=current_price, pnl_percent=pnl, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")))
+                                    add_log("TAKE PROFIT HIT! PnL: " + str(round(pnl, 2)) + "%")
+                                    send_bale_notification(f"ربات: حد سود فعال شد. (PnL: {round(pnl, 2)}%)")
+                                    state.in_position = False
+                                    state.daily_pnl_percent += pnl 
+                                    state.consecutive_losses = 0
+                                    db.session.commit()
+
+                except Exception as e: add_log(f"Loop Error: {e}")
+        time.sleep(5)
     continue
 
 # فیلتر ADX: اگر روند ضعیف است (زیر ۲۵)، معامله نکن
