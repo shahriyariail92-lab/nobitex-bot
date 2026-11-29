@@ -745,5 +745,48 @@ def scan_binance():
         print(f"Binance Scan Error: {e}")
         return jsonify({"error": str(e)}), 500
 
+@app.route('/scan_arbitrage', methods=['GET'])
+def scan_arbitrage():
+    try:
+        # 1. گرفتن قیمت‌های نوبیتکس
+        nobitex_url = "https://apiv2.nobitex.ir/market/stats"
+        nobitex_res = requests.get(nobitex_url, timeout=10)
+        nobitex_data = nobitex_res.json().get('stats', {})
+
+        # 2. گرفتن قیمت‌های بایننس
+        binance_url = "https://data-api.binance.vision/api/v3/ticker/price"
+        binance_res = requests.get(binance_url, timeout=10)
+        binance_data = {item['symbol']: float(item['price']) for item in binance_res.json()}
+
+        # 3. لیست ارزهای مشترک
+        symbols = ["BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "BNB", "TRX", "LTC", "DOT", "SHIB", "AVAX", "LINK", "MATIC", "UNI", "ATOM", "ETC", "XLM", "FIL", "APT"]
+        
+        results = []
+        for sym in symbols:
+            b_symbol = f"{sym}USDT"
+            n_symbol = f"{sym.lower()}-usdt"
+            
+            if b_symbol in binance_data and n_symbol in nobitex_data:
+                b_price = binance_data[b_symbol]
+                n_price = float(nobitex_data[n_symbol]['latest'])
+                
+                if b_price > 0:
+                    # محاسبه درصد اختلاف قیمت
+                    spread = ((n_price - b_price) / b_price) * 100
+                    results.append({
+                        "symbol": sym,
+                        "binance_price": b_price,
+                        "nobitex_price": n_price,
+                        "spread": round(spread, 2)
+                    })
+        
+        # مرتب‌سازی بر اساس بیشترین اختلاف قیمت
+        results.sort(key=lambda x: abs(x['spread']), reverse=True)
+        
+        return jsonify(results[:10]) # نمایش ۱۰ ارز با بیشترین اختلاف
+    except Exception as e:
+        print(f"Arbitrage Scan Error: {e}")
+        return jsonify({"error": str(e)}), 500
+      
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
