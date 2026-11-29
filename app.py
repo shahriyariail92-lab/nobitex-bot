@@ -252,7 +252,7 @@ def calculate_adx(highs, lows, closes, period=14):
     dx = abs(plus_di - minus_di) / (plus_di + minus_di) * 100 if (plus_di + minus_di) > 0 else 0
     return dx
 
-# ================= 🆕 تحلیل چند تایم‌فریمی با کش =================
+# ================= تحلیل چند تایم‌فریمی با کش =================
 def get_mtf_trend(symbol):
     global mtf_cache
     current_time = time.time()
@@ -372,6 +372,43 @@ def perform_pump_dump_scan():
         except Exception as e: print(f"Error scanning {sym}: {e}")
     return results
 
+# ================= تابع کمکی محاسبه آربیتراژ =================
+def get_arbitrage_data():
+    try:
+        nobitex_url = "https://apiv2.nobitex.ir/market/stats"
+        nobitex_res = requests.get(nobitex_url, timeout=10)
+        nobitex_data = nobitex_res.json().get('stats', {})
+
+        binance_url = "https://data-api.binance.vision/api/v3/ticker/price"
+        binance_res = requests.get(binance_url, timeout=10)
+        binance_data = {item['symbol']: float(item['price']) for item in binance_res.json()}
+
+        symbols = ["BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "BNB", "TRX", "LTC", "DOT", "SHIB", "AVAX", "LINK", "MATIC", "UNI", "ATOM", "ETC", "XLM", "FIL", "APT"]
+        
+        results = []
+        for sym in symbols:
+            b_symbol = f"{sym}USDT"
+            n_symbol = f"{sym.lower()}-usdt"
+            
+            if b_symbol in binance_data and n_symbol in nobitex_data:
+                b_price = binance_data[b_symbol]
+                n_price = float(nobitex_data[n_symbol]['latest'])
+                
+                if b_price > 0:
+                    spread = ((n_price - b_price) / b_price) * 100
+                    results.append({
+                        "symbol": sym,
+                        "binance_price": b_price,
+                        "nobitex_price": n_price,
+                        "spread": round(spread, 2)
+                    })
+        
+        results.sort(key=lambda x: abs(x['spread']), reverse=True)
+        return results
+    except Exception as e:
+        print(f"Arbitrage Scan Error: {e}")
+        return []
+
 # ================= ربات معامله‌گر =================
 def bot_logic_loop():
     last_squeeze_log_time = 0 
@@ -452,7 +489,6 @@ def bot_logic_loop():
                             elif radar_force_long: signal = "long"
 
                             if signal and atr:
-                                # 🆕 فیلتر MTF
                                 mtf_trend = get_mtf_trend(current_symbol)
                                 if signal == "long" and ("bearish" in mtf_trend):
                                     add_log(f"🛑 MTF Reject: LONG ignored. 1D/4H Trend is {mtf_trend}.")
@@ -567,6 +603,36 @@ def pump_dump_auto_loop():
         except Exception as e: print(f"Pump Dump Loop Error: {e}")
         time.sleep(300) 
 
+# ================= ترد ۳: هشدار خودکار آربیتراژ =================
+last_arb_alerts = {}
+def arbitrage_alert_loop():
+    time.sleep(15)
+    while True:
+        try:
+            results = get_arbitrage_data()
+            current_time = time.time()
+            
+            for item in results:
+                if abs(item['spread']) >= 2.0:
+                    sym = item['symbol']
+                    if sym not in last_arb_alerts or (current_time - last_arb_alerts[sym] > 7200):
+                        direction = "گران‌تر" if item['spread'] > 0 else "ارزان‌تر"
+                        msg = (
+                            f"🚨 هشدار فرصت آربیتراژ!\n"
+                            f"ارز: {sym}\n"
+                            f"اختلاف قیمت: {item['spread']}%\n"
+                            f"نوبیتکس {direction} از بایننس است.\n"
+                            f"💰 نوبیتکس: ${item['nobitex_price']}\n"
+                            f"🟡 بایننس: ${item['binance_price']}"
+                        )
+                        send_bale_notification(msg)
+                        last_arb_alerts[sym] = current_time
+                        
+        except Exception as e:
+            print(f"Arb Alert Loop Error: {e}")
+        
+        time.sleep(600) 
+
 # ================= اجرای تردها =================
 threads_started = False
 @app.before_request
@@ -575,6 +641,7 @@ def start_background_threads():
     if not threads_started:
         threading.Thread(target=bot_logic_loop, daemon=True).start()
         threading.Thread(target=pump_dump_auto_loop, daemon=True).start()
+        threading.Thread(target=arbitrage_alert_loop, daemon=True).start()
         threads_started = True
 
 # ================= API Routes =================
@@ -682,7 +749,6 @@ def close_position():
 def api_scan_pump_dump():
     return jsonify(perform_pump_dump_scan())
 
-# 🆕 API اسکنر بایننس
 @app.route('/scan_binance', methods=['GET'])
 def scan_binance():
     try:
@@ -699,7 +765,6 @@ def scan_binance():
         
         nobitex_symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "BNBUSDT", "TRXUSDT", "LTCUSDT", "DOTUSDT", "SHIBUSDT", "AVAXUSDT", "LINKUSDT", "UNIUSDT", "ATOMUSDT", "ETCUSDT", "XLMUSDT", "FILUSDT", "APTUSDT"]
         
-        # 🆕 لیست سیاه: استیبل کوین‌ها و توکن‌های خاص که نباید نمایش داده شوند
         blacklist = ['USDC', 'FDUSD', 'TUSD', 'USDP', 'DAI', 'BUSD', 'AEUR', 'RLUSD', 'USD1', 'U', 'EUR', 'GBP', 'MATIC']
         
         usdt_pairs = []
@@ -708,7 +773,6 @@ def scan_binance():
             if symbol.endswith('USDT') and not symbol.endswith('UPUSDT') and not symbol.endswith('DOWNUSDT'):
                 base_coin = symbol.replace('USDT', '')
                 
-                # اگر ارز در لیست سیاه بود، از آن عبور کن
                 if base_coin in blacklist:
                     continue
                     
@@ -717,7 +781,6 @@ def scan_binance():
                     price = float(item.get('lastPrice', 0))
                     change = float(item.get('priceChangePercent', 0))
                     
-                    # 🆕 فیلتر حجم: حداقل ۵ میلیون دلار حجم معاملات ۲۴ ساعته
                     if vol > 5000000: 
                         usdt_pairs.append({
                             "symbol": base_coin,
@@ -747,46 +810,44 @@ def scan_binance():
 
 @app.route('/scan_arbitrage', methods=['GET'])
 def scan_arbitrage():
+    results = get_arbitrage_data()
+    if not results:
+        return jsonify({"error": "خطا در دریافت داده یا داده‌ای یافت نشد"}), 500
+    return jsonify(results[:10])
+
+@app.route('/analyze', methods=['POST', 'OPTIONS'])
+def analyze_chart():
+    if request.method == 'OPTIONS': return jsonify({"status": "ok"}), 200
+    if 'image' not in request.files: return jsonify({"error": "عکسی ارسال نشده"}), 400
     try:
-        # 1. گرفتن قیمت‌های نوبیتکس
-        nobitex_url = "https://apiv2.nobitex.ir/market/stats"
-        nobitex_res = requests.get(nobitex_url, timeout=10)
-        nobitex_data = nobitex_res.json().get('stats', {})
-
-        # 2. گرفتن قیمت‌های بایننس
-        binance_url = "https://data-api.binance.vision/api/v3/ticker/price"
-        binance_res = requests.get(binance_url, timeout=10)
-        binance_data = {item['symbol']: float(item['price']) for item in binance_res.json()}
-
-        # 3. لیست ارزهای مشترک
-        symbols = ["BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "BNB", "TRX", "LTC", "DOT", "SHIB", "AVAX", "LINK", "MATIC", "UNI", "ATOM", "ETC", "XLM", "FIL", "APT"]
+        file = request.files['image']
+        img = PIL.Image.open(io.BytesIO(file.read()))
+        img.thumbnail((800, 800))
+        buffered = io.BytesIO()
+        img.convert('RGB').save(buffered, format="JPEG")
+        base64_image = base64.b64encode(buffered.getvalue()).decode('utf-8')
         
-        results = []
-        for sym in symbols:
-            b_symbol = f"{sym}USDT"
-            n_symbol = f"{sym.lower()}-usdt"
+        prompt = "You are a technical analyst. Analyze the chart image and provide a comprehensive analysis in Persian (with new lines for each section): 1. Overall Trend 2. Support & Resistance 3. Indicators 4. Patterns 5. Trading Plan. Keep it concise."
+        ai_text = ""
+        if GEMINI_API_KEY:
+            try:
+                response = gemini_client.models.generate_content(model='gemini-2.5-flash', contents=[prompt, img])
+                ai_text = response.text
+            except Exception as e: pass
             
-            if b_symbol in binance_data and n_symbol in nobitex_data:
-                b_price = binance_data[b_symbol]
-                n_price = float(nobitex_data[n_symbol]['latest'])
-                
-                if b_price > 0:
-                    # محاسبه درصد اختلاف قیمت
-                    spread = ((n_price - b_price) / b_price) * 100
-                    results.append({
-                        "symbol": sym,
-                        "binance_price": b_price,
-                        "nobitex_price": n_price,
-                        "spread": round(spread, 2)
-                    })
-        
-        # مرتب‌سازی بر اساس بیشترین اختلاف قیمت
-        results.sort(key=lambda x: abs(x['spread']), reverse=True)
-        
-        return jsonify(results[:10]) # نمایش ۱۰ ارز با بیشترین اختلاف
-    except Exception as e:
-        print(f"Arbitrage Scan Error: {e}")
-        return jsonify({"error": str(e)}), 500
-      
+        if not ai_text and GROQ_API_KEY:
+            try:
+                response = groq_client.chat.completions.create(
+                    model="meta-llama/llama-4-scout-17b-16e-instruct", 
+                    messages=[{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64_image}}]}],
+                    temperature=0.5, max_tokens=1000
+                )
+                ai_text = response.choices[0].message.content
+            except Exception as e: pass
+            
+        if ai_text: return jsonify({"analysis": ai_text})
+        return jsonify({"error": "AI Failed"}), 500
+    except Exception as e: return jsonify({"error": str(e)}), 500
+
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
