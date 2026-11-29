@@ -77,7 +77,6 @@ class TradeHistory(db.Model):
     pnl_percent = db.Column(db.Float)
     date = db.Column(db.String(30))
 
-# 🆕 مدل دیتابیس مخصوص ربات گرید
 class GridState(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     is_active = db.Column(db.Boolean, default=False)
@@ -186,6 +185,32 @@ def get_ohlc_data(symbol, resolution=60, limit=50):
         except Exception: pass
     return None
 
+# 🆕 بررسی عمق بازار و دیوارهای سفارش (Order Book Imbalance)
+def check_orderbook_walls(symbol):
+    try:
+        url = f"https://apiv2.nobitex.ir/v2/orderbook/{symbol}"
+        res = requests.get(url, timeout=5)
+        if res.status_code == 200:
+            data = res.json()
+            if data.get('status') == 'ok':
+                bids = data.get('bids', [])[:5] # ۵ سفارش اول خرید
+                asks = data.get('asks', [])[:5] # ۵ سفارش اول فروش
+                
+                # محاسبه حجم کل (قیمت * مقدار)
+                total_bid_vol = sum(float(b[0]) * float(b[1]) for b in bids)
+                total_ask_vol = sum(float(a[0]) * float(a[1]) for a in asks)
+                
+                if total_ask_vol == 0: return "neutral"
+                ratio = total_bid_vol / total_ask_vol
+                
+                if ratio > 2.0: return "bullish_wall" # دیوار خرید قوی
+                elif ratio < 0.5: return "bearish_wall" # دیوار فروش قوی
+                return "neutral"
+    except Exception as e:
+        print(f"OBI Error: {e}")
+    return "neutral"
+
+# 🆕 ارتقای موتور معامله (سفارشات لیمیت)
 def execute_nobitex_order(order_type, amount, price=0):
     state = get_state()
     base_currency = state.active_symbol.replace("USDT", "").lower()
@@ -206,12 +231,18 @@ def execute_nobitex_order(order_type, amount, price=0):
         "srcCurrency": base_currency,
         "dstCurrency": "usdt",
         "amount": str(amount),
-        "execution": "market" 
     }
+    
+    if price > 0:
+        data["price"] = str(price)
+        data["execution"] = "limit" 
+    else:
+        data["execution"] = "market" 
+        
     try:
         res = requests.post(url, headers=headers, data=data, timeout=10)
         if res.json().get('status') == 'ok':
-            add_log(f"✅ سفارش واقعی {order_type} {base_currency.upper()} ثبت شد.")
+            add_log(f"✅ سفارش {data.get('execution', 'market')} {order_type} {base_currency.upper()} ثبت شد.")
             return True
         else:
             add_log(f"❌ خطای نوبیتکس: {res.text}")
@@ -276,7 +307,7 @@ def calculate_adx(highs, lows, closes, period=14):
     dx = abs(plus_di - minus_di) / (plus_di + minus_di) * 100 if (plus_di + minus_di) > 0 else 0
     return dx
 
-# ================= تحلیل چند تایم‌فریمی با کش =================
+# ================= تحلیل چند تایم‌فریمی =================
 def get_mtf_trend(symbol):
     global mtf_cache
     current_time = time.time()
@@ -325,7 +356,7 @@ def get_mtf_trend(symbol):
         
     return trend
 
-# ================= اسکنر پامپ و دامپ نوبیتکس =================
+# ================= اسکنر پامپ و دامپ =================
 def perform_pump_dump_scan():
     global radar_memory
     symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT"]
@@ -396,7 +427,7 @@ def perform_pump_dump_scan():
         except Exception as e: print(f"Error scanning {sym}: {e}")
     return results
 
-# ================= تابع کمکی محاسبه آربیتراژ =================
+# ================= محاسبه آربیتراژ =================
 def get_arbitrage_data():
     try:
         nobitex_url = "https://apiv2.nobitex.ir/market/stats"
@@ -433,7 +464,7 @@ def get_arbitrage_data():
         print(f"Arbitrage Scan Error: {e}")
         return []
 
-# ================= ربات معامله‌گر EMA =================
+# ================= ربات EMA =================
 def bot_logic_loop():
     last_squeeze_log_time = 0 
     last_adx_log_time = 0     
@@ -522,6 +553,17 @@ def bot_logic_loop():
                                     add_log(f"🛑 MTF Reject: SHORT ignored. 1D/4H Trend is {mtf_trend}.")
                                     time.sleep(5)
                                     continue
+                                
+                                # 🆕 بررسی دیوارهای سفارش (OBI)
+                                obi = check_orderbook_walls(current_symbol)
+                                if signal == "long" and obi == "bearish_wall":
+                                    add_log("🛑 OBI Reject: Strong SELL wall detected. LONG ignored.")
+                                    time.sleep(5)
+                                    continue
+                                if signal == "short" and obi == "bullish_wall":
+                                    add_log("🛑 OBI Reject: Strong BUY wall detected. SHORT ignored.")
+                                    time.sleep(5)
+                                    continue
 
                                 balance = get_account_balance()
                                 if signal == "long":
@@ -558,22 +600,39 @@ def bot_logic_loop():
                         elif state.in_position:
                             atr = calculate_atr(ohlc['high'], ohlc['low'], close_prices, 14)
                             if state.position_type == "long":
-                                if current_price > state.entry_price * 1.015 and state.stop_loss < state.entry_price:
+                                # 🆕 مدیریت حد سود متحرک
+                                if current_price >= state.take_profit:
+                                    if state.stop_loss < state.take_profit * 0.99: 
+                                        state.stop_loss = state.take_profit * 0.99 
+                                        state.take_profit = current_price + (atr * 2.0) 
+                                        db.session.commit()
+                                        add_log("🚀 Trailing TP Activated! SL moved to lock profit, TP extended.")
+                                        send_bale_notification(f"🚀 ربات: سود {current_symbol} قفل شد! اجازه می‌دهیم قیمت بالاتر برود.")
+                                elif current_price > state.entry_price * 1.015 and state.stop_loss < state.entry_price:
                                     state.stop_loss = state.entry_price
                                     db.session.commit()
                                     add_log("Trailing Stop: SL moved to Breakeven (Long)")
-                                if atr:
+                                elif atr:
                                     new_sl = current_price - (atr * 2.0) 
                                     if new_sl > state.stop_loss and current_price > state.entry_price:
                                         state.stop_loss = new_sl
                                         db.session.commit()
                                         add_log("Trailing Stop updated (Long)")
+                                        
                             elif state.position_type == "short":
-                                if current_price < state.entry_price * 0.985 and state.stop_loss > state.entry_price:
+                                # 🆕 مدیریت حد سود متحرک
+                                if current_price <= state.take_profit:
+                                    if state.stop_loss > state.take_profit * 1.01:
+                                        state.stop_loss = state.take_profit * 1.01
+                                        state.take_profit = current_price - (atr * 2.0)
+                                        db.session.commit()
+                                        add_log("🚀 Trailing TP Activated! SL moved to lock profit, TP extended.")
+                                        send_bale_notification(f"🚀 ربات: سود {current_symbol} قفل شد! اجازه می‌دهیم قیمت پایین‌تر برود.")
+                                elif current_price < state.entry_price * 0.985 and state.stop_loss > state.entry_price:
                                     state.stop_loss = state.entry_price
                                     db.session.commit()
                                     add_log("Trailing Stop: SL moved to Breakeven (Short)")
-                                if atr:
+                                elif atr:
                                     new_sl = current_price + (atr * 2.0) 
                                     if new_sl < state.stop_loss and current_price < state.entry_price:
                                         state.stop_loss = new_sl
@@ -609,10 +668,11 @@ def bot_logic_loop():
                 except Exception as e: add_log(f"Loop Error: {e}")
         time.sleep(5)
 
-# ================= 🆕 ربات گرید (نسخه ارتقا یافته با خطوط شبکه) =================
+# ================= ربات گرید =================
 def grid_logic_loop():
     time.sleep(10)
-    last_logged_level = None # برای جلوگیری از تکرار لاگ
+    last_logged_level = None 
+    grid_last_action = None 
     
     while True:
         with app.app_context():
@@ -623,26 +683,27 @@ def grid_logic_loop():
                     if ohlc and len(ohlc['close']) > 0:
                         current_price = ohlc['close'][-1]
                         
-                        # محاسبه فاصله هر خط شبکه
                         price_range = state.upper_price - state.lower_price
                         step = price_range / state.grid_count
-                        
-                        # پیدا کردن اینکه قیمت الان در کدام خط قرار دارد
                         current_level_index = int((current_price - state.lower_price) / step)
-                        current_level_index = max(0, min(current_level_index, state.grid_count)) # محدود کردن به بازه کانال
+                        current_level_index = max(0, min(current_level_index, state.grid_count))
                         
-                        # اگر قیمت از مرزهای کانال خارج شد
                         if current_price <= state.lower_price:
-                            if last_logged_level != "LOWER_OUT":
-                                add_grid_log(f"🟢 [GRID] Price hit LOWER bound (${current_price}). Strong BUY signal.")
-                                last_logged_level = "LOWER_OUT"
-                        elif current_price >= state.upper_price:
-                            if last_logged_level != "UPPER_OUT":
-                                add_grid_log(f"🔴 [GRID] Price hit UPPER bound (${current_price}). Strong SELL signal.")
-                                last_logged_level = "UPPER_OUT"
+                            if grid_last_action != "BUY":
+                                add_grid_log(f"🟢 [GRID] Price hit LOWER bound (${current_price}). Firing BUY order.")
+                                execute_nobitex_order("buy", 0.01, current_price)
+                                grid_last_action = "BUY"
                                 
-                        # اگر قیمت داخل کانال بود و از یک خط عبور کرد
+                        elif current_price >= state.upper_price:
+                            if grid_last_action != "SELL":
+                                add_grid_log(f"🔴 [GRID] Price hit UPPER bound (${current_price}). Firing SELL order.")
+                                execute_nobitex_order("sell", 0.01, current_price)
+                                grid_last_action = "SELL"
+                                
                         else:
+                            if current_price > state.lower_price * 1.01 and current_price < state.upper_price * 0.99:
+                                grid_last_action = None 
+                                
                             level_name = f"Level_{current_level_index}"
                             if last_logged_level != level_name:
                                 add_grid_log(f"⚪ [GRID] Price is at Grid Level {current_level_index} (${round(current_price, 2)}). Waiting for next trigger.")
@@ -652,7 +713,7 @@ def grid_logic_loop():
                     print(f"Grid Loop Error: {e}")
         time.sleep(15)
 
-# ================= ترد ۲: اسکنر خودکار پامپ و دامپ =================
+# ================= اسکنر خودکار پامپ =================
 last_alerts = {} 
 def pump_dump_auto_loop():
     time.sleep(30) 
@@ -670,7 +731,7 @@ def pump_dump_auto_loop():
         except Exception as e: print(f"Pump Dump Loop Error: {e}")
         time.sleep(300) 
 
-# ================= ترد ۳: هشدار خودکار آربیتراژ =================
+# ================= هشدار آربیتراژ =================
 last_arb_alerts = {}
 def arbitrage_alert_loop():
     time.sleep(15)
@@ -709,7 +770,7 @@ def start_background_threads():
         threading.Thread(target=bot_logic_loop, daemon=True).start()
         threading.Thread(target=pump_dump_auto_loop, daemon=True).start()
         threading.Thread(target=arbitrage_alert_loop, daemon=True).start()
-        threading.Thread(target=grid_logic_loop, daemon=True).start() # 🆕
+        threading.Thread(target=grid_logic_loop, daemon=True).start()
         threads_started = True
 
 # ================= API Routes =================
@@ -883,7 +944,6 @@ def scan_arbitrage():
         return jsonify({"error": "خطا در دریافت داده یا داده‌ای یافت نشد"}), 500
     return jsonify(results[:10])
 
-# 🆕 API های ربات گرید
 @app.route('/grid/status', methods=['GET'])
 def grid_status():
     state = GridState.query.first()
