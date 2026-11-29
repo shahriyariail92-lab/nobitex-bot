@@ -77,6 +77,16 @@ class TradeHistory(db.Model):
     pnl_percent = db.Column(db.Float)
     date = db.Column(db.String(30))
 
+# 🆕 مدل دیتابیس مخصوص ربات گرید
+class GridState(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    is_active = db.Column(db.Boolean, default=False)
+    symbol = db.Column(db.String(20), default="BTCUSDT")
+    upper_price = db.Column(db.Float, default=0.0)
+    lower_price = db.Column(db.Float, default=0.0)
+    grid_count = db.Column(db.Integer, default=5)
+    logs = db.Column(db.Text, default="[Grid System] Ready.")
+
 # ================= توابع کمکی دیتابیس =================
 def get_state():
     state = BotState.query.first()
@@ -102,6 +112,10 @@ with app.app_context():
     if not BotState.query.first():
         db.session.add(BotState())
         db.session.commit()
+        
+    if not GridState.query.first():
+        db.session.add(GridState())
+        db.session.commit()
 
 radar_memory = {} 
 mtf_cache = {}
@@ -109,6 +123,16 @@ mtf_cache = {}
 # ================= توابع کمکی =================
 def add_log(message):
     state = get_state()
+    timestamp = time.strftime("%H:%M:%S")
+    new_log = f"[{timestamp}] {message}"
+    current_logs = state.logs.split('\n') if state.logs else []
+    current_logs.insert(0, new_log)
+    state.logs = '\n'.join(current_logs[:10])
+    db.session.commit()
+    print(new_log)
+
+def add_grid_log(message):
+    state = GridState.query.first()
     timestamp = time.strftime("%H:%M:%S")
     new_log = f"[{timestamp}] {message}"
     current_logs = state.logs.split('\n') if state.logs else []
@@ -409,7 +433,7 @@ def get_arbitrage_data():
         print(f"Arbitrage Scan Error: {e}")
         return []
 
-# ================= ربات معامله‌گر =================
+# ================= ربات معامله‌گر EMA =================
 def bot_logic_loop():
     last_squeeze_log_time = 0 
     last_adx_log_time = 0     
@@ -585,6 +609,28 @@ def bot_logic_loop():
                 except Exception as e: add_log(f"Loop Error: {e}")
         time.sleep(5)
 
+# ================= 🆕 ربات گرید =================
+def grid_logic_loop():
+    time.sleep(10)
+    while True:
+        with app.app_context():
+            state = GridState.query.first()
+            if state and state.is_active and state.upper_price > 0 and state.lower_price > 0:
+                try:
+                    ohlc = get_ohlc_data(symbol=state.symbol, resolution=5, limit=2)
+                    if ohlc and len(ohlc['close']) > 0:
+                        current_price = ohlc['close'][-1]
+                        
+                        if current_price <= state.lower_price:
+                            add_grid_log(f"🟢 [GRID] Price hit LOWER bound (${current_price}). Simulated BUY order.")
+                            
+                        elif current_price >= state.upper_price:
+                            add_grid_log(f"🔴 [GRID] Price hit UPPER bound (${current_price}). Simulated SELL order.")
+                            
+                except Exception as e:
+                    print(f"Grid Loop Error: {e}")
+        time.sleep(15)
+
 # ================= ترد ۲: اسکنر خودکار پامپ و دامپ =================
 last_alerts = {} 
 def pump_dump_auto_loop():
@@ -642,6 +688,7 @@ def start_background_threads():
         threading.Thread(target=bot_logic_loop, daemon=True).start()
         threading.Thread(target=pump_dump_auto_loop, daemon=True).start()
         threading.Thread(target=arbitrage_alert_loop, daemon=True).start()
+        threading.Thread(target=grid_logic_loop, daemon=True).start() # 🆕
         threads_started = True
 
 # ================= API Routes =================
@@ -814,6 +861,40 @@ def scan_arbitrage():
     if not results:
         return jsonify({"error": "خطا در دریافت داده یا داده‌ای یافت نشد"}), 500
     return jsonify(results[:10])
+
+# 🆕 API های ربات گرید
+@app.route('/grid/status', methods=['GET'])
+def grid_status():
+    state = GridState.query.first()
+    return jsonify({
+        "is_active": state.is_active,
+        "symbol": state.symbol,
+        "upper_price": state.upper_price,
+        "lower_price": state.lower_price,
+        "grid_count": state.grid_count,
+        "logs": state.logs.split('\n') if state.logs else []
+    })
+
+@app.route('/grid/toggle', methods=['POST'])
+def grid_toggle():
+    state = GridState.query.first()
+    state.is_active = not state.is_active
+    db.session.commit()
+    add_grid_log("User turned the Grid Bot " + ("ON" if state.is_active else "OFF"))
+    return jsonify({"status": "success", "is_active": state.is_active})
+
+@app.route('/grid/set_params', methods=['POST'])
+def grid_set_params():
+    state = GridState.query.first()
+    data = request.json
+    if data.get('upper') and data.get('lower') and data.get('symbol'):
+        state.upper_price = float(data['upper'])
+        state.lower_price = float(data['lower'])
+        state.symbol = data['symbol']
+        db.session.commit()
+        add_grid_log(f"Params updated: {state.symbol} | Upper: {state.upper_price} | Lower: {state.lower_price}")
+        return jsonify({"status": "success"})
+    return jsonify({"status": "error", "message": "اطلاعات ناقص است"}), 400
 
 @app.route('/analyze', methods=['POST', 'OPTIONS'])
 def analyze_chart():
