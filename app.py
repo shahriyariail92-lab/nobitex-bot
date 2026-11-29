@@ -687,24 +687,44 @@ def api_scan_pump_dump():
 def scan_binance():
     try:
         url = "https://api.binance.com/api/v3/ticker/24hr"
-        res = requests.get(url, timeout=10)
+        # 🆕 اضافه کردن هدر User-Agent تا بایننس ما را ربات یا سرور نشناسد
+        headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
+        res = requests.get(url, headers=headers, timeout=15)
+        
+        # 🆕 بررسی وضعیت پاسخ از بایننس
+        if res.status_code != 200:
+            return jsonify({"error": f"خطای بایننس (کد {res.status_code}). سرور Render ممکن است بلاک شده باشد."}), 500
+
         data = res.json()
+        if not isinstance(data, list):
+            return jsonify({"error": "فرمت داده دریافتی از بایننس نامعتبر است."}), 500
         
         nobitex_symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "BNBUSDT", "TRXUSDT", "LTCUSDT", "DOTUSDT", "SHIBUSDT", "AVAXUSDT", "LINKUSDT", "MATICUSDT", "UNIUSDT", "ATOMUSDT", "ETCUSDT", "XLMUSDT", "FILUSDT", "APTUSDT"]
         
         usdt_pairs = []
         for item in data:
-            symbol = item['symbol']
+            symbol = item.get('symbol', '')
             if symbol.endswith('USDT') and not symbol.endswith('UPUSDT') and not symbol.endswith('DOWNUSDT'):
-                if symbol in nobitex_symbols or float(item['quoteVolume']) > 50000000: 
-                    usdt_pairs.append({
-                        "symbol": symbol.replace("USDT", ""),
-                        "full_symbol": symbol,
-                        "price": float(item['lastPrice']),
-                        "change_24h": float(item['priceChangePercent']),
-                        "volume": float(item['quoteVolume'])
-                    })
+                try:
+                    # 🆕 استفاده از get برای جلوگیری از خطای KeyError
+                    vol = float(item.get('quoteVolume', 0))
+                    price = float(item.get('lastPrice', 0))
+                    change = float(item.get('priceChangePercent', 0))
+                    
+                    if vol > 0 and (symbol in nobitex_symbols or vol > 50000000): 
+                        usdt_pairs.append({
+                            "symbol": symbol.replace("USDT", ""),
+                            "full_symbol": symbol,
+                            "price": price,
+                            "change_24h": change,
+                            "volume": vol
+                        })
+                except ValueError:
+                    continue # اگر داده خراب بود، از آن رد شو
         
+        if not usdt_pairs:
+            return jsonify({"error": "هیچ ارز معتبری یافت نشد."}), 500
+
         usdt_pairs.sort(key=lambda x: x['change_24h'], reverse=True)
         gainers = usdt_pairs[:5]
         losers = usdt_pairs[-5:]
@@ -715,41 +735,8 @@ def scan_binance():
             "losers": losers
         })
     except Exception as e:
+        print(f"Binance Scan Error: {e}") # ثبت خطا در لاگ‌های Render
         return jsonify({"error": str(e)}), 500
-
-@app.route('/analyze', methods=['POST', 'OPTIONS'])
-def analyze_chart():
-    if request.method == 'OPTIONS': return jsonify({"status": "ok"}), 200
-    if 'image' not in request.files: return jsonify({"error": "عکسی ارسال نشده"}), 400
-    try:
-        file = request.files['image']
-        img = PIL.Image.open(io.BytesIO(file.read()))
-        img.thumbnail((800, 800))
-        buffered = io.BytesIO()
-        img.convert('RGB').save(buffered, format="JPEG")
-        base64_image = base64.b64encode(buffered.getvalue()).decode('utf-8')
-        
-        prompt = "You are a technical analyst. Analyze the chart image and provide a comprehensive analysis in Persian (with new lines for each section): 1. Overall Trend 2. Support & Resistance 3. Indicators 4. Patterns 5. Trading Plan. Keep it concise."
-        ai_text = ""
-        if GEMINI_API_KEY:
-            try:
-                response = gemini_client.models.generate_content(model='gemini-2.5-flash', contents=[prompt, img])
-                ai_text = response.text
-            except Exception as e: pass
-            
-        if not ai_text and GROQ_API_KEY:
-            try:
-                response = groq_client.chat.completions.create(
-                    model="meta-llama/llama-4-scout-17b-16e-instruct", 
-                    messages=[{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64_image}}]}],
-                    temperature=0.5, max_tokens=1000
-                )
-                ai_text = response.choices[0].message.content
-            except Exception as e: pass
-            
-        if ai_text: return jsonify({"analysis": ai_text})
-        return jsonify({"error": "AI Failed"}), 500
-    except Exception as e: return jsonify({"error": str(e)}), 500
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
