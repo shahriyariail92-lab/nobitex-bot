@@ -686,8 +686,9 @@ def api_scan_pump_dump():
 @app.route('/scan_binance', methods=['GET'])
 def scan_binance():
     try:
-        url = "https://api.binance.com/api/v3/ticker/24hr"
-        # 🆕 اضافه کردن هدر User-Agent تا بایننس ما را ربات یا سرور نشناسد
+        # 🆕 آدرس جدید دامنه دیتای بایننس (بدون محدودیت جغرافیایی)
+        url = "https://data-api.binance.vision/api/v3/ticker/24hr"
+        # 🆕 همچنین برای اطمینان از عدم بلاک شدن، هدر User-Agent را اضافه می‌کنیم
         headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
         res = requests.get(url, headers=headers, timeout=15)
         
