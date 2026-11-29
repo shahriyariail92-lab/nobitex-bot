@@ -609,9 +609,11 @@ def bot_logic_loop():
                 except Exception as e: add_log(f"Loop Error: {e}")
         time.sleep(5)
 
-# ================= 🆕 ربات گرید =================
+# ================= 🆕 ربات گرید (نسخه ارتقا یافته با خطوط شبکه) =================
 def grid_logic_loop():
     time.sleep(10)
+    last_logged_level = None # برای جلوگیری از تکرار لاگ
+    
     while True:
         with app.app_context():
             state = GridState.query.first()
@@ -621,12 +623,31 @@ def grid_logic_loop():
                     if ohlc and len(ohlc['close']) > 0:
                         current_price = ohlc['close'][-1]
                         
+                        # محاسبه فاصله هر خط شبکه
+                        price_range = state.upper_price - state.lower_price
+                        step = price_range / state.grid_count
+                        
+                        # پیدا کردن اینکه قیمت الان در کدام خط قرار دارد
+                        current_level_index = int((current_price - state.lower_price) / step)
+                        current_level_index = max(0, min(current_level_index, state.grid_count)) # محدود کردن به بازه کانال
+                        
+                        # اگر قیمت از مرزهای کانال خارج شد
                         if current_price <= state.lower_price:
-                            add_grid_log(f"🟢 [GRID] Price hit LOWER bound (${current_price}). Simulated BUY order.")
-                            
+                            if last_logged_level != "LOWER_OUT":
+                                add_grid_log(f"🟢 [GRID] Price hit LOWER bound (${current_price}). Strong BUY signal.")
+                                last_logged_level = "LOWER_OUT"
                         elif current_price >= state.upper_price:
-                            add_grid_log(f"🔴 [GRID] Price hit UPPER bound (${current_price}). Simulated SELL order.")
-                            
+                            if last_logged_level != "UPPER_OUT":
+                                add_grid_log(f"🔴 [GRID] Price hit UPPER bound (${current_price}). Strong SELL signal.")
+                                last_logged_level = "UPPER_OUT"
+                                
+                        # اگر قیمت داخل کانال بود و از یک خط عبور کرد
+                        else:
+                            level_name = f"Level_{current_level_index}"
+                            if last_logged_level != level_name:
+                                add_grid_log(f"⚪ [GRID] Price is at Grid Level {current_level_index} (${round(current_price, 2)}). Waiting for next trigger.")
+                                last_logged_level = level_name
+                                
                 except Exception as e:
                     print(f"Grid Loop Error: {e}")
         time.sleep(15)
