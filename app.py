@@ -686,42 +686,48 @@ def api_scan_pump_dump():
 @app.route('/scan_binance', methods=['GET'])
 def scan_binance():
     try:
-        # 🆕 آدرس جدید دامنه دیتای بایننس (بدون محدودیت جغرافیایی)
         url = "https://data-api.binance.vision/api/v3/ticker/24hr"
-        # 🆕 همچنین برای اطمینان از عدم بلاک شدن، هدر User-Agent را اضافه می‌کنیم
         headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
         res = requests.get(url, headers=headers, timeout=15)
         
-        # 🆕 بررسی وضعیت پاسخ از بایننس
         if res.status_code != 200:
-            return jsonify({"error": f"خطای بایننس (کد {res.status_code}). سرور Render ممکن است بلاک شده باشد."}), 500
+            return jsonify({"error": f"خطای بایننس (کد {res.status_code})."}), 500
 
         data = res.json()
         if not isinstance(data, list):
-            return jsonify({"error": "فرمت داده دریافتی از بایننس نامعتبر است."}), 500
+            return jsonify({"error": "فرمت داده نامعتبر است."}), 500
         
-        nobitex_symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "BNBUSDT", "TRXUSDT", "LTCUSDT", "DOTUSDT", "SHIBUSDT", "AVAXUSDT", "LINKUSDT", "MATICUSDT", "UNIUSDT", "ATOMUSDT", "ETCUSDT", "XLMUSDT", "FILUSDT", "APTUSDT"]
+        nobitex_symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "BNBUSDT", "TRXUSDT", "LTCUSDT", "DOTUSDT", "SHIBUSDT", "AVAXUSDT", "LINKUSDT", "UNIUSDT", "ATOMUSDT", "ETCUSDT", "XLMUSDT", "FILUSDT", "APTUSDT"]
+        
+        # 🆕 لیست سیاه: استیبل کوین‌ها و توکن‌های خاص که نباید نمایش داده شوند
+        blacklist = ['USDC', 'FDUSD', 'TUSD', 'USDP', 'DAI', 'BUSD', 'AEUR', 'RLUSD', 'USD1', 'U', 'EUR', 'GBP', 'MATIC']
         
         usdt_pairs = []
         for item in data:
             symbol = item.get('symbol', '')
             if symbol.endswith('USDT') and not symbol.endswith('UPUSDT') and not symbol.endswith('DOWNUSDT'):
+                base_coin = symbol.replace('USDT', '')
+                
+                # اگر ارز در لیست سیاه بود، از آن عبور کن
+                if base_coin in blacklist:
+                    continue
+                    
                 try:
-                    # 🆕 استفاده از get برای جلوگیری از خطای KeyError
                     vol = float(item.get('quoteVolume', 0))
                     price = float(item.get('lastPrice', 0))
                     change = float(item.get('priceChangePercent', 0))
                     
-                    if vol > 0 and (symbol in nobitex_symbols or vol > 50000000): 
+                    # 🆕 فیلتر حجم: حداقل ۵ میلیون دلار حجم معاملات ۲۴ ساعته
+                    if vol > 5000000: 
                         usdt_pairs.append({
-                            "symbol": symbol.replace("USDT", ""),
+                            "symbol": base_coin,
                             "full_symbol": symbol,
                             "price": price,
                             "change_24h": change,
                             "volume": vol
                         })
                 except ValueError:
-                    continue # اگر داده خراب بود، از آن رد شو
+                    continue
         
         if not usdt_pairs:
             return jsonify({"error": "هیچ ارز معتبری یافت نشد."}), 500
@@ -736,7 +742,7 @@ def scan_binance():
             "losers": losers
         })
     except Exception as e:
-        print(f"Binance Scan Error: {e}") # ثبت خطا در لاگ‌های Render
+        print(f"Binance Scan Error: {e}")
         return jsonify({"error": str(e)}), 500
 
 if __name__ == '__main__':
