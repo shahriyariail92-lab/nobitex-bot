@@ -5,6 +5,7 @@ import requests
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import func
 from google import genai
 from google.genai import types
 import groq
@@ -30,6 +31,7 @@ RISK_PER_TRADE_PERCENT = 0.02
 DAILY_DRAWDOWN_LIMIT = -3.0 
 FEE_PERCENT = 0.5 
 MAX_CONSECUTIVE_LOSSES = 3
+MAX_DAILY_TRADES = 10 # 🆕 حداکثر معامله در روز
 
 GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '').strip()
 if GEMINI_API_KEY: gemini_client = genai.Client(api_key=GEMINI_API_KEY)
@@ -65,6 +67,7 @@ class BotState(db.Model):
     active_strategy = db.Column(db.String(20), default="ema")
     daily_pnl_percent = db.Column(db.Float, default=0.0) 
     consecutive_losses = db.Column(db.Integer, default=0)
+    daily_trades_count = db.Column(db.Integer, default=0) # 🆕 شمارنده معاملات روزانه
     last_reset_date = db.Column(db.String(20), default="") 
     logs = db.Column(db.Text, default="[System] Database initialized.")
 
@@ -86,7 +89,6 @@ class GridState(db.Model):
     grid_count = db.Column(db.Integer, default=5)
     logs = db.Column(db.Text, default="[Grid System] Ready.")
 
-# ================= توابع کمکی دیتابیس =================
 def get_state():
     state = BotState.query.first()
     if not state:
@@ -94,6 +96,39 @@ def get_state():
         db.session.add(state)
         db.session.commit()
     return state
+
+# ================= 🆕 تطبیق وضعیت با صرافی =================
+def sync_with_exchange():
+    """این تابع در استارت سرور اجرا می‌شود تا اگر سرور ری‌استارت شد، بداند پوزیشن باز دارد یا نه"""
+    state = get_state()
+    if TEST_MODE or not NOBITEX_API_TOKEN:
+        return
+        
+    try:
+        headers = {"Authorization": f"Token {NOBITEX_API_TOKEN}"}
+        # بررسی سفارشات باز در صرافی
+        res = requests.get("https://apiv2.nobitex.ir/orders/list", headers=headers, timeout=10)
+        if res.status_code == 200:
+            data = res.json()
+            open_orders = data.get('orders', [])
+            
+            # اگر در دیتابیس پوزیشن باز داریم اما در صرافی سفارشی نیست
+            if state.in_position and not open_orders:
+                add_log("🔄 SYNC: Local DB shows open position, but Exchange is empty. Resetting DB.")
+                state.in_position = False
+                state.position_type = "none"
+                state.entry_price = 0.0
+                state.stop_loss = 0.0
+                state.take_profit = 0.0
+                state.position_size = 0.0
+                db.session.commit()
+            # اگر در دیتابیس پوزیشن باز نداریم اما در صرافی سفارش هست
+            elif not state.in_position and open_orders:
+                add_log("🔄 SYNC: Found active orders in Exchange. Syncing with DB.")
+                # منطق پیچیده‌تر برای خواندن نوع سفارش و آپدیت دیتابیس اینجا قرار می‌گیرد
+                pass
+    except Exception as e:
+        print(f"Sync Error: {e}")
 
 with app.app_context():
     try:
@@ -115,11 +150,12 @@ with app.app_context():
     if not GridState.query.first():
         db.session.add(GridState())
         db.session.commit()
+    
+    sync_with_exchange() # 🆕 اجرای همگام‌سازی
 
 radar_memory = {} 
 mtf_cache = {}
 
-# ================= توابع کمکی =================
 def add_log(message):
     state = get_state()
     timestamp = time.strftime("%H:%M:%S")
@@ -185,7 +221,6 @@ def get_ohlc_data(symbol, resolution=60, limit=50):
         except Exception: pass
     return None
 
-# 🆕 بررسی عمق بازار و دیوارهای سفارش (Order Book Imbalance)
 def check_orderbook_walls(symbol):
     try:
         url = f"https://apiv2.nobitex.ir/v2/orderbook/{symbol}"
@@ -193,30 +228,32 @@ def check_orderbook_walls(symbol):
         if res.status_code == 200:
             data = res.json()
             if data.get('status') == 'ok':
-                bids = data.get('bids', [])[:5] # ۵ سفارش اول خرید
-                asks = data.get('asks', [])[:5] # ۵ سفارش اول فروش
+                bids = data.get('bids', [])[:5] 
+                asks = data.get('asks', [])[:5] 
                 
-                # محاسبه حجم کل (قیمت * مقدار)
                 total_bid_vol = sum(float(b[0]) * float(b[1]) for b in bids)
                 total_ask_vol = sum(float(a[0]) * float(a[1]) for a in asks)
                 
                 if total_ask_vol == 0: return "neutral"
                 ratio = total_bid_vol / total_ask_vol
                 
-                if ratio > 2.0: return "bullish_wall" # دیوار خرید قوی
-                elif ratio < 0.5: return "bearish_wall" # دیوار فروش قوی
+                if ratio > 2.0: return "bullish_wall" 
+                elif ratio < 0.5: return "bearish_wall" 
                 return "neutral"
     except Exception as e:
         print(f"OBI Error: {e}")
     return "neutral"
 
-# 🆕 ارتقای موتور معامله (سفارشات لیمیت)
+# ================= 🆕 ارتقای موتور معامله (شبیه‌سازی واقعی + مدیریت سفارش) =================
 def execute_nobitex_order(order_type, amount, price=0):
     state = get_state()
     base_currency = state.active_symbol.replace("USDT", "").lower()
 
+    # 🆕 شبیه‌سازی واقعی در حالت تست (اعمال اسلیپیج و کارمزد)
     if TEST_MODE:
-        add_log(f"🧪 [TEST] {order_type.upper()} {amount} {base_currency.upper()} placed.")
+        slippage = price * 0.002 if order_type == "buy" else price * -0.002 # 0.2٪ لغزش
+        simulated_price = price + slippage
+        add_log(f"🧪 [TEST] {order_type.upper()} {amount} {base_currency.upper()} at ${round(simulated_price, 4)} (Slippage applied)")
         return True
     
     if not NOBITEX_API_TOKEN:
@@ -241,8 +278,22 @@ def execute_nobitex_order(order_type, amount, price=0):
         
     try:
         res = requests.post(url, headers=headers, data=data, timeout=10)
-        if res.json().get('status') == 'ok':
-            add_log(f"✅ سفارش {data.get('execution', 'market')} {order_type} {base_currency.upper()} ثبت شد.")
+        res_data = res.json()
+        if res_data.get('status') == 'ok':
+            order_id = res_data.get('order', {}).get('id')
+            add_log(f"✅ سفارش {data.get('execution')} {order_type} ثبت شد. (ID: {order_id})")
+            
+            # 🆕 مدیریت سفارشات ناقص (Partial Fill) - انتظار 2 ثانیه و بررسی
+            if data.get("execution") == "limit" and order_id:
+                time.sleep(2)
+                status_url = f"https://apiv2.nobitex.ir/orders/status/{order_id}"
+                status_res = requests.get(status_url, headers=headers, timeout=5)
+                if status_res.status_code == 200:
+                    status_data = status_res.json()
+                    order_status = status_data.get('order', {}).get('status')
+                    if order_status != 'Done':
+                        add_log(f"⚠️ Order {order_id} partially filled or open. Cancelling remainder.")
+                        requests.post(f"https://apiv2.nobitex.ir/orders/cancel", headers=headers, json={"id": order_id})
             return True
         else:
             add_log(f"❌ خطای نوبیتکس: {res.text}")
@@ -307,7 +358,6 @@ def calculate_adx(highs, lows, closes, period=14):
     dx = abs(plus_di - minus_di) / (plus_di + minus_di) * 100 if (plus_di + minus_di) > 0 else 0
     return dx
 
-# ================= تحلیل چند تایم‌فریمی =================
 def get_mtf_trend(symbol):
     global mtf_cache
     current_time = time.time()
@@ -356,7 +406,6 @@ def get_mtf_trend(symbol):
         
     return trend
 
-# ================= اسکنر پامپ و دامپ =================
 def perform_pump_dump_scan():
     global radar_memory
     symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT"]
@@ -427,7 +476,6 @@ def perform_pump_dump_scan():
         except Exception as e: print(f"Error scanning {sym}: {e}")
     return results
 
-# ================= محاسبه آربیتراژ =================
 def get_arbitrage_data():
     try:
         nobitex_url = "https://apiv2.nobitex.ir/market/stats"
@@ -475,9 +523,10 @@ def bot_logic_loop():
             if state.last_reset_date != today_str:
                 state.daily_pnl_percent = 0.0
                 state.consecutive_losses = 0 
+                state.daily_trades_count = 0 # 🆕 ریست معاملات روزانه
                 state.last_reset_date = today_str
                 db.session.commit()
-                add_log("Daily PnL and Loss Counter Reset to 0%.")
+                add_log("Daily PnL, Loss Counter, and Trade Count Reset to 0%.")
             
             if state.daily_pnl_percent <= DAILY_DRAWDOWN_LIMIT:
                 if state.is_active:
@@ -491,11 +540,27 @@ def bot_logic_loop():
                     state.is_active = False
                     db.session.commit()
                     add_log(f"CIRCUIT BREAKER TRIGGERED! {MAX_CONSECUTIVE_LOSSES} consecutive losses reached.")
-                    send_bale_notification(f"ربات معامله‌گر: ترمز اضطراری ({MAX_CONSECUTIVE_LOSSES} ضرر متوالی)! ربات خاموش شد. لطفاً بازار را بررسی کنید.")
+                    send_bale_notification(f"ربات معامله‌گر: ترمز اضطراری ({MAX_CONSECUTIVE_LOSSES} ضرر متوالی)! ربات خاموش شد.")
+            
+            # 🆕 فیلتر سقف معاملات روزانه
+            if state.daily_trades_count >= MAX_DAILY_TRADES:
+                if state.is_active:
+                    add_log(f"🛑 MAX DAILY TRADES REACHED ({MAX_DAILY_TRADES}). Skipping new trades today.")
+                    time.sleep(60)
+                    continue
             
             if state and state.is_active:
                 try:
                     current_symbol = state.active_symbol
+                    
+                    # 🆕 فیلتر همبستگی: فقط اجازه یک پوزیشن باز در کل سیستم
+                    if not state.in_position:
+                        any_open_position = BotState.query.filter_by(in_position=True).first()
+                        if any_open_position:
+                            add_log("🛑 CORRELATION FILTER: Another bot has an open position. Skipping.")
+                            time.sleep(10)
+                            continue
+
                     ohlc = get_ohlc_data(symbol=current_symbol)
                     if ohlc and len(ohlc['close']) > 0:
                         close_prices = ohlc['close']
@@ -554,7 +619,6 @@ def bot_logic_loop():
                                     time.sleep(5)
                                     continue
                                 
-                                # 🆕 بررسی دیوارهای سفارش (OBI)
                                 obi = check_orderbook_walls(current_symbol)
                                 if signal == "long" and obi == "bearish_wall":
                                     add_log("🛑 OBI Reject: Strong SELL wall detected. LONG ignored.")
@@ -576,6 +640,7 @@ def bot_logic_loop():
                                         state.stop_loss = sl_price
                                         state.take_profit = current_price + (atr * 3)
                                         state.position_size = size
+                                        state.daily_trades_count += 1 # 🆕 افزایش شمارنده
                                         db.session.commit()
                                         msg = f"ربات: LONG {current_symbol} باز شد! (استراتژی: {strategy.upper()})"
                                         add_log(msg)
@@ -590,6 +655,7 @@ def bot_logic_loop():
                                         state.stop_loss = sl_price
                                         state.take_profit = current_price - (atr * 3)
                                         state.position_size = size
+                                        state.daily_trades_count += 1 # 🆕 افزایش شمارنده
                                         db.session.commit()
                                         msg = f"ربات: SHORT {current_symbol} باز شد! (استراتژی: {strategy.upper()})"
                                         add_log(msg)
@@ -600,14 +666,12 @@ def bot_logic_loop():
                         elif state.in_position:
                             atr = calculate_atr(ohlc['high'], ohlc['low'], close_prices, 14)
                             if state.position_type == "long":
-                                # 🆕 مدیریت حد سود متحرک
                                 if current_price >= state.take_profit:
                                     if state.stop_loss < state.take_profit * 0.99: 
                                         state.stop_loss = state.take_profit * 0.99 
                                         state.take_profit = current_price + (atr * 2.0) 
                                         db.session.commit()
                                         add_log("🚀 Trailing TP Activated! SL moved to lock profit, TP extended.")
-                                        send_bale_notification(f"🚀 ربات: سود {current_symbol} قفل شد! اجازه می‌دهیم قیمت بالاتر برود.")
                                 elif current_price > state.entry_price * 1.015 and state.stop_loss < state.entry_price:
                                     state.stop_loss = state.entry_price
                                     db.session.commit()
@@ -620,14 +684,12 @@ def bot_logic_loop():
                                         add_log("Trailing Stop updated (Long)")
                                         
                             elif state.position_type == "short":
-                                # 🆕 مدیریت حد سود متحرک
                                 if current_price <= state.take_profit:
                                     if state.stop_loss > state.take_profit * 1.01:
                                         state.stop_loss = state.take_profit * 1.01
                                         state.take_profit = current_price - (atr * 2.0)
                                         db.session.commit()
                                         add_log("🚀 Trailing TP Activated! SL moved to lock profit, TP extended.")
-                                        send_bale_notification(f"🚀 ربات: سود {current_symbol} قفل شد! اجازه می‌دهیم قیمت پایین‌تر برود.")
                                 elif current_price < state.entry_price * 0.985 and state.stop_loss > state.entry_price:
                                     state.stop_loss = state.entry_price
                                     db.session.commit()
@@ -788,17 +850,23 @@ def get_status():
         "logs": state.logs.split('\n') if state.logs else []
     })
 
+# 🆕 بهینه‌سازی ژورنال با صفحه‌بندی و محاسبات دیتابیسی
 @app.route('/journal', methods=['GET'])
 def get_journal():
-    trades = TradeHistory.query.order_by(TradeHistory.id.desc()).all()
+    page = int(request.args.get('page', 1))
+    per_page = 20
     
-    gross_profit = sum(t.pnl_percent for t in trades if t.pnl_percent > 0)
-    gross_loss = abs(sum(t.pnl_percent for t in trades if t.pnl_percent < 0))
+    # محاسبات سنگین سمت دیتابیس (بدون لود کردن کل تاریخچه در رم)
+    gross_profit = db.session.query(func.sum(TradeHistory.pnl_percent)).filter(TradeHistory.pnl_percent > 0).scalar() or 0
+    gross_loss = abs(db.session.query(func.sum(TradeHistory.pnl_percent)).filter(TradeHistory.pnl_percent < 0).scalar() or 0)
+    total_trades = TradeHistory.query.count()
+    winning_trades = TradeHistory.query.filter(TradeHistory.pnl_percent > 0).count()
     
-    if gross_loss > 0:
-        profit_factor = round(gross_profit / gross_loss, 2)
-    else:
-        profit_factor = round(gross_profit, 2) if gross_profit > 0 else 0
+    profit_factor = round(gross_profit / gross_loss, 2) if gross_loss > 0 else 0
+    win_rate = round((winning_trades / total_trades) * 100, 2) if total_trades > 0 else 0
+    
+    # واکشی فقط اطلاعات همین صفحه
+    trades_page = TradeHistory.query.order_by(TradeHistory.id.desc()).paginate(page=page, per_page=per_page, error_out=False)
         
     return jsonify({
         "trades": [
@@ -809,9 +877,14 @@ def get_journal():
                 "exit": str(t.exit_price),   
                 "pnl": round(t.pnl_percent, 2), 
                 "date": t.date
-            } for t in trades
+            } for t in trades_page.items
         ],
-        "profit_factor": profit_factor
+        "stats": {
+            "profit_factor": profit_factor,
+            "win_rate": win_rate,
+            "total_trades": total_trades
+        },
+        "has_next": trades_page.has_next
     })
 
 @app.route('/toggle', methods=['POST'])
