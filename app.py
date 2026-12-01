@@ -32,6 +32,7 @@ DAILY_DRAWDOWN_LIMIT = -3.0
 FEE_PERCENT = 0.5 
 MAX_CONSECUTIVE_LOSSES = 3
 MAX_DAILY_TRADES = 10
+ARB_STOP_LOSS_PERCENT = 10.0 # 🆕 حد ضرر سخت برای ربات آربیتراژ (۱۰ درصد حرکت خلاف جهت)
 
 GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '').strip()
 if GEMINI_API_KEY: gemini_client = genai.Client(api_key=GEMINI_API_KEY)
@@ -97,6 +98,7 @@ class ArbBotState(db.Model):
     position_type = db.Column(db.String(10), default="none") 
     entry_spread = db.Column(db.Float, default=0.0)
     entry_nobitex_price = db.Column(db.Float, default=0.0)
+    stop_loss_price = db.Column(db.Float, default=0.0) # 🆕 حد ضرر قیمتی
     logs = db.Column(db.Text, default="[Arb System] Ready.")
 
 def get_state():
@@ -126,9 +128,6 @@ def sync_with_exchange():
                 state.take_profit = 0.0
                 state.position_size = 0.0
                 db.session.commit()
-            elif not state.in_position and open_orders:
-                add_log("🔄 SYNC: Found active orders in Exchange. Syncing with DB.")
-                pass
     except Exception as e:
         print(f"Sync Error: {e}")
 
@@ -136,6 +135,7 @@ with app.app_context():
     try:
         db.create_all()
         BotState.query.first()
+        ArbBotState.query.first()
     except Exception as e:
         print(f"Schema mismatch detected: {e}. Recreating tables...")
         try:
@@ -295,17 +295,6 @@ def execute_nobitex_order(order_type, amount, price=0):
         if res_data.get('status') == 'ok':
             order_id = res_data.get('order', {}).get('id')
             add_log(f"✅ سفارش {data.get('execution')} {order_type} ثبت شد. (ID: {order_id})")
-            
-            if data.get("execution") == "limit" and order_id:
-                time.sleep(2)
-                status_url = f"https://apiv2.nobitex.ir/orders/status/{order_id}"
-                status_res = requests.get(status_url, headers=headers, timeout=5)
-                if status_res.status_code == 200:
-                    status_data = status_res.json()
-                    order_status = status_data.get('order', {}).get('status')
-                    if order_status != 'Done':
-                        add_log(f"⚠️ Order {order_id} partially filled or open. Cancelling remainder.")
-                        requests.post(f"https://apiv2.nobitex.ir/orders/cancel", headers=headers, json={"id": order_id})
             return True
         else:
             add_log(f"❌ خطای نوبیتکس: {res.text}")
@@ -785,7 +774,7 @@ def grid_logic_loop():
                     print(f"Grid Loop Error: {e}")
         time.sleep(15)
 
-# ================= 🆕 ربات آربیتراژ خودکار =================
+# ================= 🆕 ربات آربیتراژ خودکار (با حد ضرر) =================
 def arb_bot_logic_loop():
     time.sleep(20)
     while True:
@@ -804,6 +793,7 @@ def arb_bot_logic_loop():
                         n_price = best_opportunity['nobitex_price']
                         target_symbol = best_opportunity['symbol']
                         
+                        # شرط ورود به شورت
                         if current_spread >= 2.5:
                             add_arb_log(f"🟢 [ARB] Auto-Selected {target_symbol} (Spread: +{current_spread}%). Opening SHORT.")
                             execute_nobitex_order("sell", 0.1, n_price) 
@@ -812,9 +802,11 @@ def arb_bot_logic_loop():
                             state.symbol = target_symbol 
                             state.entry_spread = current_spread
                             state.entry_nobitex_price = n_price
+                            state.stop_loss_price = n_price * (1 + (ARB_STOP_LOSS_PERCENT / 100)) # 🆕 محاسبه حد ضرر سخت
                             db.session.commit()
                             send_bale_notification(f"ربات آربیتراژ: شکار کرد! SHORT {target_symbol} (Spread: {current_spread}%)")
                             
+                        # شرط ورود به لانگ
                         elif current_spread <= -2.5:
                             add_arb_log(f"🔵 [ARB] Auto-Selected {target_symbol} (Spread: {current_spread}%). Opening LONG.")
                             execute_nobitex_order("buy", 0.1, n_price)
@@ -823,6 +815,7 @@ def arb_bot_logic_loop():
                             state.symbol = target_symbol
                             state.entry_spread = current_spread
                             state.entry_nobitex_price = n_price
+                            state.stop_loss_price = n_price * (1 - (ARB_STOP_LOSS_PERCENT / 100)) # 🆕 محاسبه حد ضرر سخت
                             db.session.commit()
                             send_bale_notification(f"ربات آربیتراژ: شکار کرد! LONG {target_symbol} (Spread: {current_spread}%)")
                             
@@ -833,8 +826,26 @@ def arb_bot_logic_loop():
                             current_spread = current_coin_data['spread']
                             n_price = current_coin_data['nobitex_price']
                             
-                            if (state.position_type == "short" and current_spread <= 0.5) or \
-                               (state.position_type == "long" and current_spread >= -0.5):
+                            # 🆕 بررسی فعال شدن حد ضرر سخت (Hard Stop Loss)
+                            if (state.position_type == "short" and n_price >= state.stop_loss_price) or \
+                               (state.position_type == "long" and n_price <= state.stop_loss_price):
+                                add_arb_log(f"🛑 [ARB] STOP LOSS HIT on {state.symbol}! Price moved {ARB_STOP_LOSS_PERCENT}% against us.")
+                                execute_nobitex_order("buy" if state.position_type == "short" else "sell", 0.1, n_price)
+                                
+                                # ثبت ضرر در ژورنال
+                                db.session.add(TradeHistory(
+                                    symbol=state.symbol, trade_type=f"arb_{state.position_type}", 
+                                    entry_price=state.entry_nobitex_price, exit_price=n_price, 
+                                    pnl_percent=-ARB_STOP_LOSS_PERCENT, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+                                ))
+                                state.in_position = False
+                                state.position_type = "none"
+                                db.session.commit()
+                                send_bale_notification(f"🚨 ربات آربیتراژ: حد ضرر {state.symbol} فعال شد! (-{ARB_STOP_LOSS_PERCENT}%)")
+
+                            # شرط خروج عادی (رسیدن اسپرد به صفر)
+                            elif (state.position_type == "short" and current_spread <= 0.5) or \
+                                 (state.position_type == "long" and current_spread >= -0.5):
                                 
                                 add_arb_log(f"🎯 [ARB] {state.symbol} Spread closed to {current_spread}%. Closing position.")
                                 execute_nobitex_order("buy" if state.position_type == "short" else "sell", 0.1, n_price)
@@ -902,6 +913,41 @@ def arbitrage_alert_loop():
         
         time.sleep(600) 
 
+# ================= 🆕 ترد ۶: گزارش شبانه به بله =================
+last_report_date = ""
+def daily_report_loop():
+    global last_report_date
+    time.sleep(30)
+    while True:
+        try:
+            now = datetime.now()
+            today_str = now.strftime("%Y-%m-%d")
+            if now.strftime("%H:%M") == "23:59" and last_report_date != today_str:
+                with app.app_context():
+                    state = get_state()
+                    grid_state = GridState.query.first()
+                    arb_state = ArbBotState.query.first()
+                    
+                    total_trades = TradeHistory.query.count()
+                    winning_trades = TradeHistory.query.filter(TradeHistory.pnl_percent > 0).count()
+                    win_rate = round((winning_trades / total_trades) * 100, 1) if total_trades > 0 else 0
+                    
+                    msg = (
+                        f"📊 گزارش روزانه سیستم ({today_str})\n\n"
+                        f"🤖 ربات EMA: {'فعال' if state.is_active else 'خاموش'} | پوزیشن: {'باز' if state.in_position else 'بسته'}\n"
+                        f"📉 ربات گرید: {'فعال' if grid_state.is_active else 'خاموش'}\n"
+                        f"⚖️ ربات آربیتراژ: {'فعال' if arb_state.is_active else 'خاموش'}\n\n"
+                        f"📈 کل معاملات ثبت شده: {total_trades}\n"
+                        f"🎯 نرخ برد (Win Rate): {win_rate}%\n"
+                        f"💵 سود/ضرر امروز (EMA): {round(state.daily_pnl_percent, 2)}%\n\n"
+                        f"🌙 سیستم آماده برای فردا."
+                    )
+                    send_bale_notification(msg)
+                    last_report_date = today_str
+        except Exception as e:
+            print(f"Daily Report Error: {e}")
+        time.sleep(60)
+
 # ================= اجرای تردها =================
 threads_started = False
 @app.before_request
@@ -913,6 +959,7 @@ def start_background_threads():
         threading.Thread(target=arbitrage_alert_loop, daemon=True).start()
         threading.Thread(target=grid_logic_loop, daemon=True).start()
         threading.Thread(target=arb_bot_logic_loop, daemon=True).start()
+        threading.Thread(target=daily_report_loop, daemon=True).start() # 🆕 اضافه شد
         threads_started = True
 
 # ================= API Routes =================
@@ -962,6 +1009,29 @@ def get_journal():
             "total_trades": total_trades
         },
         "has_next": trades_page.has_next
+    })
+
+@app.route('/dashboard_stats', methods=['GET'])
+def dashboard_stats():
+    state = get_state()
+    grid_state = GridState.query.first()
+    arb_state = ArbBotState.query.first()
+    
+    total_trades = TradeHistory.query.count()
+    winning_trades = TradeHistory.query.filter(TradeHistory.pnl_percent > 0).count()
+    win_rate = round((winning_trades / total_trades) * 100, 1) if total_trades > 0 else 0
+    
+    gross_profit = db.session.query(func.sum(TradeHistory.pnl_percent)).filter(TradeHistory.pnl_percent > 0).scalar() or 0
+    gross_loss = abs(db.session.query(func.sum(TradeHistory.pnl_percent)).filter(TradeHistory.pnl_percent < 0).scalar() or 0)
+    net_pnl = gross_profit - gross_loss
+
+    return jsonify({
+        "ema_active": state.is_active,
+        "grid_active": grid_state.is_active,
+        "arb_active": arb_state.is_active,
+        "total_trades": total_trades,
+        "win_rate": win_rate,
+        "net_pnl": round(net_pnl, 2)
     })
 
 @app.route('/toggle', methods=['POST'])
@@ -1043,7 +1113,6 @@ def scan_binance():
             return jsonify({"error": "فرمت داده نامعتبر است."}), 500
         
         nobitex_symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "BNBUSDT", "TRXUSDT", "LTCUSDT", "DOTUSDT", "SHIBUSDT", "AVAXUSDT", "LINKUSDT", "UNIUSDT", "ATOMUSDT", "ETCUSDT", "XLMUSDT", "FILUSDT", "APTUSDT"]
-        
         blacklist = ['USDC', 'FDUSD', 'TUSD', 'USDP', 'DAI', 'BUSD', 'AEUR', 'RLUSD', 'USD1', 'U', 'EUR', 'GBP', 'MATIC']
         
         usdt_pairs = []
@@ -1051,25 +1120,14 @@ def scan_binance():
             symbol = item.get('symbol', '')
             if symbol.endswith('USDT') and not symbol.endswith('UPUSDT') and not symbol.endswith('DOWNUSDT'):
                 base_coin = symbol.replace('USDT', '')
-                
-                if base_coin in blacklist:
-                    continue
-                    
+                if base_coin in blacklist: continue
                 try:
                     vol = float(item.get('quoteVolume', 0))
                     price = float(item.get('lastPrice', 0))
                     change = float(item.get('priceChangePercent', 0))
-                    
                     if vol > 5000000: 
-                        usdt_pairs.append({
-                            "symbol": base_coin,
-                            "full_symbol": symbol,
-                            "price": price,
-                            "change_24h": change,
-                            "volume": vol
-                        })
-                except ValueError:
-                    continue
+                        usdt_pairs.append({"symbol": base_coin, "full_symbol": symbol, "price": price, "change_24h": change, "volume": vol})
+                except ValueError: continue
         
         if not usdt_pairs:
             return jsonify({"error": "هیچ ارز معتبری یافت نشد."}), 500
@@ -1079,10 +1137,7 @@ def scan_binance():
         losers = usdt_pairs[-5:]
         losers.reverse()
 
-        return jsonify({
-            "gainers": gainers,
-            "losers": losers
-        })
+        return jsonify({"gainers": gainers, "losers": losers})
     except Exception as e:
         print(f"Binance Scan Error: {e}")
         return jsonify({"error": str(e)}), 500
@@ -1098,12 +1153,8 @@ def scan_arbitrage():
 def grid_status():
     state = GridState.query.first()
     return jsonify({
-        "is_active": state.is_active,
-        "symbol": state.symbol,
-        "upper_price": state.upper_price,
-        "lower_price": state.lower_price,
-        "grid_count": state.grid_count,
-        "logs": state.logs.split('\n') if state.logs else []
+        "is_active": state.is_active, "symbol": state.symbol, "upper_price": state.upper_price,
+        "lower_price": state.lower_price, "grid_count": state.grid_count, "logs": state.logs.split('\n') if state.logs else []
     })
 
 @app.route('/grid/toggle', methods=['POST'])
@@ -1131,12 +1182,8 @@ def grid_set_params():
 def arb_bot_status():
     state = ArbBotState.query.first()
     return jsonify({
-        "is_active": state.is_active,
-        "symbol": state.symbol,
-        "in_position": state.in_position,
-        "position_type": state.position_type,
-        "entry_spread": state.entry_spread,
-        "logs": state.logs.split('\n') if state.logs else []
+        "is_active": state.is_active, "symbol": state.symbol, "in_position": state.in_position,
+        "position_type": state.position_type, "entry_spread": state.entry_spread, "logs": state.logs.split('\n') if state.logs else []
     })
 
 @app.route('/arb_bot/toggle', methods=['POST'])
