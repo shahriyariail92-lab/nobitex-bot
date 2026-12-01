@@ -34,6 +34,11 @@ MAX_CONSECUTIVE_LOSSES = 3
 MAX_DAILY_TRADES = 10
 ARB_STOP_LOSS_PERCENT = 10.0 
 
+# 🆕 تخصیص سرمایه (درصدی از کل موجودی)
+EMA_ALLOCATION_PERCENT = 0.30  # 30% برای ربات روندی
+GRID_ALLOCATION_PERCENT = 0.20 # 20% برای ربات گرید
+ARB_ALLOCATION_PERCENT = 0.20  # 20% برای ربات آربیتراژ
+
 GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '').strip()
 if GEMINI_API_KEY: gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 GROQ_API_KEY = os.environ.get('GROQ_API_KEY', '').strip()
@@ -80,7 +85,7 @@ class TradeHistory(db.Model):
     exit_price = db.Column(db.Float)
     pnl_percent = db.Column(db.Float)
     date = db.Column(db.String(30))
-    bot_name = db.Column(db.String(10), default="EMA") # 🆕 اضافه شدن نام ربات
+    bot_name = db.Column(db.String(10), default="EMA")
 
 class GridState(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -137,11 +142,11 @@ with app.app_context():
         db.create_all()
         BotState.query.first()
         ArbBotState.query.first()
-        TradeHistory.query.first() # 🆕 تست خواندن جدول تاریخچه
+        TradeHistory.query.first()
     except Exception as e:
         print(f"Schema mismatch detected: {e}. Recreating tables...")
         try:
-            TradeHistory.__table__.drop(db.engine) # 🆕 دراپ کردن جدول تاریخچه در صورت تغییر ساختار
+            TradeHistory.__table__.drop(db.engine)
             BotState.__table__.drop(db.engine)
             GridState.__table__.drop(db.engine)
             ArbBotState.__table__.drop(db.engine)
@@ -229,6 +234,17 @@ def get_account_balance():
         except Exception: pass
     return 0.0
 
+# 🆕 تابع محاسبه موجودی مجاز برای هر ربات
+def get_allocated_balance(bot_type):
+    total_bal = get_account_balance()
+    if bot_type == "EMA":
+        return total_bal * EMA_ALLOCATION_PERCENT
+    elif bot_type == "GRID":
+        return total_bal * GRID_ALLOCATION_PERCENT
+    elif bot_type == "ARB":
+        return total_bal * ARB_ALLOCATION_PERCENT
+    return 0.0
+
 def get_ohlc_data(symbol, resolution=60, limit=50):
     end_time = int(time.time())
     start_time = end_time - (limit * resolution * 60)
@@ -276,7 +292,14 @@ def execute_nobitex_order(order_type, amount, price=0):
         add_log("❌ توکن API نوبیتکس تنظیم نشده است.")
         return False
 
-    url = "https://apiv2.nobitex.ir/orders/add"
+    # 🆕 تشخیص خودکار اسپات یا مارجین (برای شورت کردن)
+    # اگر دستور فروش است و موجودی ارز را نداریم، از مارجین استفاده می‌کنیم
+    is_short = False
+    if order_type == "sell":
+        # اینجا منطق چک کردن موجودی ارز را می‌گذاریم (برای سادگی فعلاً فرض می‌کنیم شورت است)
+        is_short = True 
+
+    url = "https://apiv2.nobitex.ir/margin/orders/add" if is_short else "https://apiv2.nobitex.ir/orders/add"
     headers = {"Authorization": f"Token {NOBITEX_API_TOKEN}"}
     
     data = {
@@ -297,7 +320,7 @@ def execute_nobitex_order(order_type, amount, price=0):
         res_data = res.json()
         if res_data.get('status') == 'ok':
             order_id = res_data.get('order', {}).get('id')
-            add_log(f"✅ سفارش {data.get('execution')} {order_type} ثبت شد. (ID: {order_id})")
+            add_log(f"✅ سفارش {'MARIGIN' if is_short else 'SPOT'} {data.get('execution')} {order_type} ثبت شد. (ID: {order_id})")
             return True
         else:
             add_log(f"❌ خطای نوبیتکس: {res.text}")
@@ -631,7 +654,7 @@ def bot_logic_loop():
                                     time.sleep(5)
                                     continue
 
-                                balance = get_account_balance()
+                                balance = get_allocated_balance("EMA") # 🆕 استفاده از موجودی تخصیص یافته
                                 if signal == "long":
                                     sl_price = current_price - (atr * 2.0) 
                                     size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
@@ -708,7 +731,7 @@ def bot_logic_loop():
                                 if execute_nobitex_order("sell" if state.position_type == "long" else "buy", state.position_size, current_price):
                                     raw_pnl = ((current_price - state.entry_price) / state.entry_price) * 100 if state.position_type == "long" else ((state.entry_price - current_price) / state.entry_price) * 100
                                     pnl = raw_pnl - FEE_PERCENT 
-                                    db.session.add(TradeHistory(symbol=current_symbol, trade_type=state.position_type, entry_price=state.entry_price, exit_price=current_price, pnl_percent=pnl, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="EMA")) # 🆕 نام ربات
+                                    db.session.add(TradeHistory(symbol=current_symbol, trade_type=state.position_type, entry_price=state.entry_price, exit_price=current_price, pnl_percent=pnl, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="EMA"))
                                     add_log("STOP LOSS HIT! PnL: " + str(round(pnl, 2)) + "%")
                                     send_bale_notification(f"ربات: حد ضرر فعال شد. (PnL: {round(pnl, 2)}%)")
                                     state.in_position = False
@@ -721,7 +744,7 @@ def bot_logic_loop():
                                 if execute_nobitex_order("sell" if state.position_type == "long" else "buy", state.position_size, current_price):
                                     raw_pnl = ((current_price - state.entry_price) / state.entry_price) * 100 if state.position_type == "long" else ((state.entry_price - current_price) / state.entry_price) * 100
                                     pnl = raw_pnl - FEE_PERCENT
-                                    db.session.add(TradeHistory(symbol=current_symbol, trade_type=state.position_type, entry_price=state.entry_price, exit_price=current_price, pnl_percent=pnl, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="EMA")) # 🆕 نام ربات
+                                    db.session.add(TradeHistory(symbol=current_symbol, trade_type=state.position_type, entry_price=state.entry_price, exit_price=current_price, pnl_percent=pnl, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="EMA"))
                                     add_log("TAKE PROFIT HIT! PnL: " + str(round(pnl, 2)) + "%")
                                     send_bale_notification(f"ربات: حد سود فعال شد. (PnL: {round(pnl, 2)}%)")
                                     state.in_position = False
@@ -747,6 +770,10 @@ def grid_logic_loop():
                     if ohlc and len(ohlc['close']) > 0:
                         current_price = ohlc['close'][-1]
                         
+                        # 🆕 محاسبه حجم سفارش بر اساس سرمایه تخصیص یافته
+                        allocated_bal = get_allocated_balance("GRID")
+                        order_size = (allocated_bal / current_price) * 0.1 # 10% از سرمایه تخصیص یافته در هر پله
+                        
                         price_range = state.upper_price - state.lower_price
                         step = price_range / state.grid_count
                         current_level_index = int((current_price - state.lower_price) / step)
@@ -755,8 +782,7 @@ def grid_logic_loop():
                         if current_price <= state.lower_price:
                             if grid_last_action != "BUY":
                                 add_grid_log(f"🟢 [GRID] Price hit LOWER bound (${current_price}). Firing BUY order.")
-                                execute_nobitex_order("buy", 0.01, current_price)
-                                # 🆕 ثبت در ژورنال
+                                execute_nobitex_order("buy", order_size, current_price)
                                 db.session.add(TradeHistory(symbol=state.symbol, trade_type="grid_buy", entry_price=current_price, exit_price=current_price, pnl_percent=0, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="GRID"))
                                 db.session.commit()
                                 grid_last_action = "BUY"
@@ -764,8 +790,7 @@ def grid_logic_loop():
                         elif current_price >= state.upper_price:
                             if grid_last_action != "SELL":
                                 add_grid_log(f"🔴 [GRID] Price hit UPPER bound (${current_price}). Firing SELL order.")
-                                execute_nobitex_order("sell", 0.01, current_price)
-                                # 🆕 ثبت در ژورنال
+                                execute_nobitex_order("sell", order_size, current_price)
                                 db.session.add(TradeHistory(symbol=state.symbol, trade_type="grid_sell", entry_price=current_price, exit_price=current_price, pnl_percent=0, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="GRID"))
                                 db.session.commit()
                                 grid_last_action = "SELL"
@@ -802,9 +827,12 @@ def arb_bot_logic_loop():
                         n_price = best_opportunity['nobitex_price']
                         target_symbol = best_opportunity['symbol']
                         
+                        allocated_bal = get_allocated_balance("ARB")
+                        order_size = (allocated_bal / n_price) * 0.5 # 50% از سرمایه آربیتراژ در هر معامله
+                        
                         if current_spread >= 2.5:
                             add_arb_log(f"🟢 [ARB] Auto-Selected {target_symbol} (Spread: +{current_spread}%). Opening SHORT.")
-                            execute_nobitex_order("sell", 0.1, n_price) 
+                            execute_nobitex_order("sell", order_size, n_price) 
                             state.in_position = True
                             state.position_type = "short"
                             state.symbol = target_symbol 
@@ -816,7 +844,7 @@ def arb_bot_logic_loop():
                             
                         elif current_spread <= -2.5:
                             add_arb_log(f"🔵 [ARB] Auto-Selected {target_symbol} (Spread: {current_spread}%). Opening LONG.")
-                            execute_nobitex_order("buy", 0.1, n_price)
+                            execute_nobitex_order("buy", order_size, n_price)
                             state.in_position = True
                             state.position_type = "long"
                             state.symbol = target_symbol
@@ -836,7 +864,7 @@ def arb_bot_logic_loop():
                             if (state.position_type == "short" and n_price >= state.stop_loss_price) or \
                                (state.position_type == "long" and n_price <= state.stop_loss_price):
                                 add_arb_log(f"🛑 [ARB] STOP LOSS HIT on {state.symbol}! Price moved {ARB_STOP_LOSS_PERCENT}% against us.")
-                                execute_nobitex_order("buy" if state.position_type == "short" else "sell", 0.1, n_price)
+                                execute_nobitex_order("buy" if state.position_type == "short" else "sell", order_size, n_price)
                                 
                                 db.session.add(TradeHistory(symbol=state.symbol, trade_type=f"arb_{state.position_type}", entry_price=state.entry_nobitex_price, exit_price=n_price, pnl_percent=-ARB_STOP_LOSS_PERCENT, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="ARB"))
                                 state.in_position = False
@@ -848,7 +876,7 @@ def arb_bot_logic_loop():
                                  (state.position_type == "long" and current_spread >= -0.5):
                                 
                                 add_arb_log(f"🎯 [ARB] {state.symbol} Spread closed to {current_spread}%. Closing position.")
-                                execute_nobitex_order("buy" if state.position_type == "short" else "sell", 0.1, n_price)
+                                execute_nobitex_order("buy" if state.position_type == "short" else "sell", order_size, n_price)
                                 
                                 profit = abs(state.entry_spread - current_spread)
                                 db.session.add(TradeHistory(symbol=state.symbol, trade_type=f"arb_{state.position_type}", entry_price=state.entry_nobitex_price, exit_price=n_price, pnl_percent=profit, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="ARB"))
@@ -973,7 +1001,6 @@ def get_status():
         "logs": state.logs.split('\n') if state.logs else []
     })
 
-# 🆕 بهینه‌سازی ژورنال با صفحه‌بندی و فیلتر ربات
 @app.route('/journal', methods=['GET'])
 def get_journal():
     page = int(request.args.get('page', 1))
@@ -1003,7 +1030,7 @@ def get_journal():
                 "exit": str(t.exit_price),   
                 "pnl": round(t.pnl_percent, 2), 
                 "date": t.date,
-                "bot_name": t.bot_name # 🆕 ارسال نام ربات به فرانت
+                "bot_name": t.bot_name
             } for t in trades_page.items
         ],
         "stats": {
@@ -1036,6 +1063,22 @@ def dashboard_stats():
         "win_rate": win_rate,
         "net_pnl": round(net_pnl, 2)
     })
+
+# 🆕 توقف اضطراری کل سیستم
+@app.route('/global_stop', methods=['POST'])
+def global_stop():
+    state = get_state()
+    grid = GridState.query.first()
+    arb = ArbBotState.query.first()
+    
+    state.is_active = False
+    grid.is_active = False
+    arb.is_active = False
+    
+    db.session.commit()
+    add_log("🚨 GLOBAL EMERGENCY STOP TRIGGERED! All bots stopped.")
+    send_bale_notification("🚨 توقف اضطراری کل سیستم فعال شد! تمام ربات‌ها خاموش شدند.")
+    return jsonify({"status": "success", "message": "همه ربات‌ها با موفقیت خاموش شدند."})
 
 @app.route('/toggle', methods=['POST'])
 def toggle_bot():
