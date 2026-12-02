@@ -26,7 +26,7 @@ def after_request(response):
     return response
 
 # ================= تنظیمات اصلی =================
-TEST_MODE = True 
+TEST_MODE = False 
 RISK_PER_TRADE_PERCENT = 0.02
 DAILY_DRAWDOWN_LIMIT = -3.0 
 FEE_PERCENT = 0.5 
