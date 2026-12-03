@@ -26,7 +26,7 @@ def after_request(response):
     return response
 
 # ================= تنظیمات اصلی =================
-TEST_MODE = False 
+TEST_MODE = True 
 RISK_PER_TRADE_PERCENT = 0.02
 DAILY_DRAWDOWN_LIMIT = -3.0 
 FEE_PERCENT = 0.5 
@@ -808,7 +808,7 @@ def grid_logic_loop():
                     print(f"Grid Loop Error: {e}")
         time.sleep(15)
 
-# ================= ربات آربیتراژ خودکار =================
+# ================= ربات آربیتراژ خودکار (اصلاح شده) =================
 def arb_bot_logic_loop():
     time.sleep(20)
     while True:
@@ -828,31 +828,39 @@ def arb_bot_logic_loop():
                         target_symbol = best_opportunity['symbol']
                         
                         allocated_bal = get_allocated_balance("ARB")
-                        order_size = (allocated_bal / n_price) * 0.5 # 50% از سرمایه آربیتراژ در هر معامله
+                        order_size = (allocated_bal / n_price) * 0.5 
                         
                         if current_spread >= 2.5:
                             add_arb_log(f"🟢 [ARB] Auto-Selected {target_symbol} (Spread: +{current_spread}%). Opening SHORT.")
-                            execute_nobitex_order("sell", order_size, n_price) 
-                            state.in_position = True
-                            state.position_type = "short"
-                            state.symbol = target_symbol 
-                            state.entry_spread = current_spread
-                            state.entry_nobitex_price = n_price
-                            state.stop_loss_price = n_price * (1 + (ARB_STOP_LOSS_PERCENT / 100))
-                            db.session.commit()
-                            send_bale_notification(f"ربات آربیتراژ: شکار کرد! SHORT {target_symbol} (Spread: {current_spread}%)")
+                            success = execute_nobitex_order("sell", order_size, n_price) # 🆕 ذخیره نتیجه در متغیر
+                            
+                            if success: # 🆕 فقط اگر سفارش موفق بود، پوزیشن باز شود
+                                state.in_position = True
+                                state.position_type = "short"
+                                state.symbol = target_symbol 
+                                state.entry_spread = current_spread
+                                state.entry_nobitex_price = n_price
+                                state.stop_loss_price = n_price * (1 + (ARB_STOP_LOSS_PERCENT / 100))
+                                db.session.commit()
+                                send_bale_notification(f"ربات آربیتراژ: شکار کرد! SHORT {target_symbol} (Spread: {current_spread}%)")
+                            else:
+                                add_arb_log("❌ Failed to open SHORT position. Please check API Token/Balance.")
                             
                         elif current_spread <= -2.5:
                             add_arb_log(f"🔵 [ARB] Auto-Selected {target_symbol} (Spread: {current_spread}%). Opening LONG.")
-                            execute_nobitex_order("buy", order_size, n_price)
-                            state.in_position = True
-                            state.position_type = "long"
-                            state.symbol = target_symbol
-                            state.entry_spread = current_spread
-                            state.entry_nobitex_price = n_price
-                            state.stop_loss_price = n_price * (1 - (ARB_STOP_LOSS_PERCENT / 100))
-                            db.session.commit()
-                            send_bale_notification(f"ربات آربیتراژ: شکار کرد! LONG {target_symbol} (Spread: {current_spread}%)")
+                            success = execute_nobitex_order("buy", order_size, n_price) # 🆕
+                            
+                            if success: # 🆕
+                                state.in_position = True
+                                state.position_type = "long"
+                                state.symbol = target_symbol
+                                state.entry_spread = current_spread
+                                state.entry_nobitex_price = n_price
+                                state.stop_loss_price = n_price * (1 - (ARB_STOP_LOSS_PERCENT / 100))
+                                db.session.commit()
+                                send_bale_notification(f"ربات آربیتراژ: شکار کرد! LONG {target_symbol} (Spread: {current_spread}%)")
+                            else:
+                                add_arb_log("❌ Failed to open LONG position. Please check API Token/Balance.")
                             
                     elif state.in_position:
                         current_coin_data = next((item for item in arb_data if item['symbol'] == state.symbol), None)
@@ -864,26 +872,32 @@ def arb_bot_logic_loop():
                             if (state.position_type == "short" and n_price >= state.stop_loss_price) or \
                                (state.position_type == "long" and n_price <= state.stop_loss_price):
                                 add_arb_log(f"🛑 [ARB] STOP LOSS HIT on {state.symbol}! Price moved {ARB_STOP_LOSS_PERCENT}% against us.")
-                                execute_nobitex_order("buy" if state.position_type == "short" else "sell", order_size, n_price)
+                                success = execute_nobitex_order("buy" if state.position_type == "short" else "sell", order_size, n_price)
                                 
-                                db.session.add(TradeHistory(symbol=state.symbol, trade_type=f"arb_{state.position_type}", entry_price=state.entry_nobitex_price, exit_price=n_price, pnl_percent=-ARB_STOP_LOSS_PERCENT, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="ARB"))
-                                state.in_position = False
-                                state.position_type = "none"
-                                db.session.commit()
-                                send_bale_notification(f"🚨 ربات آربیتراژ: حد ضرر {state.symbol} فعال شد! (-{ARB_STOP_LOSS_PERCENT}%)")
+                                if success:
+                                    db.session.add(TradeHistory(symbol=state.symbol, trade_type=f"arb_{state.position_type}", entry_price=state.entry_nobitex_price, exit_price=n_price, pnl_percent=-ARB_STOP_LOSS_PERCENT, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="ARB"))
+                                    state.in_position = False
+                                    state.position_type = "none"
+                                    db.session.commit()
+                                    send_bale_notification(f"🚨 ربات آربیتراژ: حد ضرر {state.symbol} فعال شد! (-{ARB_STOP_LOSS_PERCENT}%)")
+                                else:
+                                    add_arb_log("❌ Failed to close STOP LOSS. Retrying...")
 
                             elif (state.position_type == "short" and current_spread <= 0.5) or \
                                  (state.position_type == "long" and current_spread >= -0.5):
                                 
                                 add_arb_log(f"🎯 [ARB] {state.symbol} Spread closed to {current_spread}%. Closing position.")
-                                execute_nobitex_order("buy" if state.position_type == "short" else "sell", order_size, n_price)
+                                success = execute_nobitex_order("buy" if state.position_type == "short" else "sell", order_size, n_price)
                                 
-                                profit = abs(state.entry_spread - current_spread)
-                                db.session.add(TradeHistory(symbol=state.symbol, trade_type=f"arb_{state.position_type}", entry_price=state.entry_nobitex_price, exit_price=n_price, pnl_percent=profit, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="ARB"))
-                                state.in_position = False
-                                state.position_type = "none"
-                                db.session.commit()
-                                send_bale_notification(f"ربات آربیتراژ: پوزیشن {state.symbol} با سود {round(profit, 2)}% بسته شد.")
+                                if success:
+                                    profit = abs(state.entry_spread - current_spread)
+                                    db.session.add(TradeHistory(symbol=state.symbol, trade_type=f"arb_{state.position_type}", entry_price=state.entry_nobitex_price, exit_price=n_price, pnl_percent=profit, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="ARB"))
+                                    state.in_position = False
+                                    state.position_type = "none"
+                                    db.session.commit()
+                                    send_bale_notification(f"ربات آربیتراژ: پوزیشن {state.symbol} با سود {round(profit, 2)}% بسته شد.")
+                                else:
+                                    add_arb_log("❌ Failed to close position. Please check API Token or Balance.")
                                 
                 except Exception as e:
                     print(f"Arb Bot Error: {e}")
