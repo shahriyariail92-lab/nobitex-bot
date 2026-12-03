@@ -26,7 +26,7 @@ def after_request(response):
     return response
 
 # ================= تنظیمات اصلی =================
-TEST_MODE = False # ❗ مطمئن شوید این روی False است (حالت واقعی)
+TEST_MODE = False # ❗ در حالت واقعی هستیم
 RISK_PER_TRADE_PERCENT = 0.02
 DAILY_DRAWDOWN_LIMIT = -3.0 
 FEE_PERCENT = 0.5 
@@ -277,7 +277,6 @@ def check_orderbook_walls(symbol):
         print(f"OBI Error: {e}")
     return "neutral"
 
-# 🆕 تابع اصلاح شده برای پشتیبانی از مارجین
 def execute_nobitex_order(order_type, amount, price=0, is_margin=False):
     state = get_state()
     base_currency = state.active_symbol.replace("USDT", "").lower()
@@ -292,7 +291,6 @@ def execute_nobitex_order(order_type, amount, price=0, is_margin=False):
         add_log("❌ توکن API نوبیتکس تنظیم نشده است.")
         return False
 
-    # 🆕 استفاده از مسیر مارجین در صورت نیاز
     url = "https://apiv2.nobitex.ir/margin/orders/add" if is_margin else "https://apiv2.nobitex.ir/orders/add"
     headers = {"Authorization": f"Token {NOBITEX_API_TOKEN}"}
     
@@ -533,7 +531,7 @@ def get_arbitrage_data():
         print(f"Arbitrage Scan Error: {e}")
         return []
 
-# ================= ربات EMA =================
+# ================= ربات EMA (با استراتژی شکار اصلاح) =================
 def bot_logic_loop():
     last_squeeze_log_time = 0 
     last_adx_log_time = 0     
@@ -623,20 +621,38 @@ def bot_logic_loop():
                                 if macd_line and signal_line:
                                     if macd_line > signal_line: signal = "long"
                                     elif macd_line < signal_line: signal = "short"
+                            
+                            # 🆕 استراتژی شکار اصلاح (Dip Hunter)
+                            elif strategy == "dip_hunter":
+                                # محاسبه RSI برای تشخیص اشباع فروش
+                                gains, losses = [], []
+                                for i in range(1, len(close_prices)):
+                                    change = close_prices[i] - close_prices[i-1]
+                                    gains.append(change if change > 0 else 0)
+                                    losses.append(abs(change) if change < 0 else 0)
+                                avg_gain = sum(gains[-14:]) / 14 if len(gains) >= 14 else 0
+                                avg_loss = sum(losses[-14:]) / 14 if len(losses) >= 14 else 0
+                                rsi = 100 - (100 / (1 + (avg_gain / avg_loss))) if avg_loss > 0 else 100
+                                
+                                if rsi < 30: # اشباع فروش شدید (اصلاح بزرگ)
+                                    signal = "long"
+                                    add_log(f"🩸 DIP DETECTED! RSI is {round(rsi,2)}. Preparing to buy the dip.")
 
                             if radar_force_short: signal = "short"
                             elif radar_force_long: signal = "long"
 
                             if signal and atr:
-                                mtf_trend = get_mtf_trend(current_symbol)
-                                if signal == "long" and ("bearish" in mtf_trend):
-                                    add_log(f"🛑 MTF Reject: LONG ignored. 1D/4H Trend is {mtf_trend}.")
-                                    time.sleep(5)
-                                    continue
-                                if signal == "short" and ("bullish" in mtf_trend):
-                                    add_log(f"🛑 MTF Reject: SHORT ignored. 1D/4H Trend is {mtf_trend}.")
-                                    time.sleep(5)
-                                    continue
+                                # 🆕 در استراتژی شکار اصلاح، فیلترهای روند را نادیده می‌گیریم تا کف را بگیریم
+                                if strategy != "dip_hunter":
+                                    mtf_trend = get_mtf_trend(current_symbol)
+                                    if signal == "long" and ("bearish" in mtf_trend):
+                                        add_log(f"🛑 MTF Reject: LONG ignored. 1D/4H Trend is {mtf_trend}.")
+                                        time.sleep(5)
+                                        continue
+                                    if signal == "short" and ("bullish" in mtf_trend):
+                                        add_log(f"🛑 MTF Reject: SHORT ignored. 1D/4H Trend is {mtf_trend}.")
+                                        time.sleep(5)
+                                        continue
                                 
                                 obi = check_orderbook_walls(current_symbol)
                                 if signal == "long" and obi == "bearish_wall":
@@ -650,14 +666,16 @@ def bot_logic_loop():
 
                                 balance = get_allocated_balance("EMA") 
                                 if signal == "long":
-                                    sl_price = current_price - (atr * 2.0) 
+                                    # در شکار اصلاح، حد ضرر را کمی بازتر می‌گیریم (ATR * 3) چون نوسان بالاست
+                                    sl_multiplier = 3.0 if strategy == "dip_hunter" else 2.0
+                                    sl_price = current_price - (atr * sl_multiplier) 
                                     size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
                                     if size > 0 and execute_nobitex_order("buy", size, current_price):
                                         state.in_position = True
                                         state.position_type = "long"
                                         state.entry_price = current_price
                                         state.stop_loss = sl_price
-                                        state.take_profit = current_price + (atr * 3)
+                                        state.take_profit = current_price + (atr * 4) # تارگت بالاتر برای اصلاح
                                         state.position_size = size
                                         state.daily_trades_count += 1 
                                         db.session.commit()
@@ -683,6 +701,7 @@ def bot_logic_loop():
                             else: add_log("Analyzing " + current_symbol + "... Waiting for signal.")
 
                         elif state.in_position:
+                            # ... (کدهای مدیریت پوزیشن باز دقیقا مثل قبل) ...
                             atr = calculate_atr(ohlc['high'], ohlc['low'], close_prices, 14)
                             if state.position_type == "long":
                                 if current_price >= state.take_profit:
@@ -751,6 +770,7 @@ def bot_logic_loop():
 
 # ================= ربات گرید =================
 def grid_logic_loop():
+    # ... (کدهای ربات گرید بدون تغییر) ...
     time.sleep(10)
     last_logged_level = None 
     grid_last_action = None 
@@ -801,8 +821,9 @@ def grid_logic_loop():
                     print(f"Grid Loop Error: {e}")
         time.sleep(15)
 
-# ================= ربات آربیتراژ خودکار (با اصلاح مارجین و ضد فانتوم) =================
+# ================= ربات آربیتراژ =================
 def arb_bot_logic_loop():
+    # ... (کدهای ربات آربیتراژ بدون تغییر) ...
     time.sleep(20)
     while True:
         with app.app_context():
@@ -825,7 +846,6 @@ def arb_bot_logic_loop():
                         
                         if current_spread >= 2.5:
                             add_arb_log(f"🟢 [ARB] Auto-Selected {target_symbol} (Spread: +{current_spread}%). Opening SHORT.")
-                            # 🆕 استفاده از مارجین برای شورت
                             success = execute_nobitex_order("sell", order_size, n_price, is_margin=True) 
                             
                             if success: 
@@ -842,7 +862,6 @@ def arb_bot_logic_loop():
                             
                         elif current_spread <= -2.5:
                             add_arb_log(f"🔵 [ARB] Auto-Selected {target_symbol} (Spread: {current_spread}%). Opening LONG.")
-                            # 🆕 استفاده از مارجین برای لانگ
                             success = execute_nobitex_order("buy", order_size, n_price, is_margin=True)
                             
                             if success: 
@@ -901,6 +920,7 @@ def arb_bot_logic_loop():
 # ================= اسکنر خودکار پامپ =================
 last_alerts = {} 
 def pump_dump_auto_loop():
+    # ... (کدهای بدون تغییر) ...
     time.sleep(30) 
     while True:
         try:
@@ -919,6 +939,7 @@ def pump_dump_auto_loop():
 # ================= هشدار آربیتراژ =================
 last_arb_alerts = {}
 def arbitrage_alert_loop():
+    # ... (کدهای بدون تغییر) ...
     time.sleep(15)
     while True:
         try:
@@ -949,6 +970,7 @@ def arbitrage_alert_loop():
 # ================= ترد ۶: گزارش شبانه =================
 last_report_date = ""
 def daily_report_loop():
+    # ... (کدهای بدون تغییر) ...
     global last_report_date
     time.sleep(30)
     while True:
@@ -996,6 +1018,7 @@ def start_background_threads():
         threads_started = True
 
 # ================= API Routes =================
+# (تمامی API Routes دقیقا مثل نسخه قبلی هستند و نیازی به تغییر ندارند)
 @app.route('/status', methods=['GET'])
 def get_status():
     state = get_state()
@@ -1154,6 +1177,7 @@ def api_scan_pump_dump():
 
 @app.route('/scan_binance', methods=['GET'])
 def scan_binance():
+    # ... (کدهای بدون تغییر) ...
     try:
         url = "https://data-api.binance.vision/api/v3/ticker/24hr"
         headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
@@ -1260,6 +1284,7 @@ def arb_bot_force_reset():
 
 @app.route('/analyze', methods=['POST', 'OPTIONS'])
 def analyze_chart():
+    # ... (کدهای بدون تغییر) ...
     if request.method == 'OPTIONS': return jsonify({"status": "ok"}), 200
     if 'image' not in request.files: return jsonify({"error": "عکسی ارسال نشده"}), 400
     try:
