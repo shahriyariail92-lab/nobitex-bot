@@ -26,7 +26,7 @@ def after_request(response):
     return response
 
 # ================= تنظیمات اصلی =================
-TEST_MODE = False # مطمئن شوید این روی False است
+TEST_MODE = False # ❗ مطمئن شوید این روی False است (حالت واقعی)
 RISK_PER_TRADE_PERCENT = 0.02
 DAILY_DRAWDOWN_LIMIT = -3.0 
 FEE_PERCENT = 0.5 
@@ -277,7 +277,8 @@ def check_orderbook_walls(symbol):
         print(f"OBI Error: {e}")
     return "neutral"
 
-def execute_nobitex_order(order_type, amount, price=0):
+# 🆕 تابع اصلاح شده برای پشتیبانی از مارجین
+def execute_nobitex_order(order_type, amount, price=0, is_margin=False):
     state = get_state()
     base_currency = state.active_symbol.replace("USDT", "").lower()
 
@@ -291,11 +292,8 @@ def execute_nobitex_order(order_type, amount, price=0):
         add_log("❌ توکن API نوبیتکس تنظیم نشده است.")
         return False
 
-    is_short = False
-    if order_type == "sell":
-        is_short = True 
-
-    url = "https://apiv2.nobitex.ir/margin/orders/add" if is_short else "https://apiv2.nobitex.ir/orders/add"
+    # 🆕 استفاده از مسیر مارجین در صورت نیاز
+    url = "https://apiv2.nobitex.ir/margin/orders/add" if is_margin else "https://apiv2.nobitex.ir/orders/add"
     headers = {"Authorization": f"Token {NOBITEX_API_TOKEN}"}
     
     data = {
@@ -316,7 +314,7 @@ def execute_nobitex_order(order_type, amount, price=0):
         res_data = res.json()
         if res_data.get('status') == 'ok':
             order_id = res_data.get('order', {}).get('id')
-            add_log(f"✅ سفارش {'MARIGIN' if is_short else 'SPOT'} {data.get('execution')} {order_type} ثبت شد. (ID: {order_id})")
+            add_log(f"✅ سفارش {'MARIGIN' if is_margin else 'SPOT'} {data.get('execution')} {order_type} ثبت شد. (ID: {order_id})")
             return True
         else:
             add_log(f"❌ خطای نوبیتکس: {res.text}")
@@ -537,7 +535,6 @@ def get_arbitrage_data():
 
 # ================= ربات EMA =================
 def bot_logic_loop():
-    # ... (کدهای ربات EMA بدون تغییر) ...
     last_squeeze_log_time = 0 
     last_adx_log_time = 0     
     while True:
@@ -754,7 +751,6 @@ def bot_logic_loop():
 
 # ================= ربات گرید =================
 def grid_logic_loop():
-    # ... (کدهای ربات گرید بدون تغییر) ...
     time.sleep(10)
     last_logged_level = None 
     grid_last_action = None 
@@ -805,7 +801,7 @@ def grid_logic_loop():
                     print(f"Grid Loop Error: {e}")
         time.sleep(15)
 
-# ================= ربات آربیتراژ خودکار (اصلاح شده) =================
+# ================= ربات آربیتراژ خودکار (با اصلاح مارجین و ضد فانتوم) =================
 def arb_bot_logic_loop():
     time.sleep(20)
     while True:
@@ -829,7 +825,8 @@ def arb_bot_logic_loop():
                         
                         if current_spread >= 2.5:
                             add_arb_log(f"🟢 [ARB] Auto-Selected {target_symbol} (Spread: +{current_spread}%). Opening SHORT.")
-                            success = execute_nobitex_order("sell", order_size, n_price) 
+                            # 🆕 استفاده از مارجین برای شورت
+                            success = execute_nobitex_order("sell", order_size, n_price, is_margin=True) 
                             
                             if success: 
                                 state.in_position = True
@@ -845,7 +842,8 @@ def arb_bot_logic_loop():
                             
                         elif current_spread <= -2.5:
                             add_arb_log(f"🔵 [ARB] Auto-Selected {target_symbol} (Spread: {current_spread}%). Opening LONG.")
-                            success = execute_nobitex_order("buy", order_size, n_price) 
+                            # 🆕 استفاده از مارجین برای لانگ
+                            success = execute_nobitex_order("buy", order_size, n_price, is_margin=True)
                             
                             if success: 
                                 state.in_position = True
@@ -869,7 +867,7 @@ def arb_bot_logic_loop():
                             if (state.position_type == "short" and n_price >= state.stop_loss_price) or \
                                (state.position_type == "long" and n_price <= state.stop_loss_price):
                                 add_arb_log(f"🛑 [ARB] STOP LOSS HIT on {state.symbol}! Price moved {ARB_STOP_LOSS_PERCENT}% against us.")
-                                success = execute_nobitex_order("buy" if state.position_type == "short" else "sell", order_size, n_price)
+                                success = execute_nobitex_order("buy" if state.position_type == "short" else "sell", order_size, n_price, is_margin=True)
                                 
                                 if success:
                                     db.session.add(TradeHistory(symbol=state.symbol, trade_type=f"arb_{state.position_type}", entry_price=state.entry_nobitex_price, exit_price=n_price, pnl_percent=-ARB_STOP_LOSS_PERCENT, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="ARB"))
@@ -884,7 +882,7 @@ def arb_bot_logic_loop():
                                  (state.position_type == "long" and current_spread >= -0.5):
                                 
                                 add_arb_log(f"🎯 [ARB] {state.symbol} Spread closed to {current_spread}%. Closing position.")
-                                success = execute_nobitex_order("buy" if state.position_type == "short" else "sell", order_size, n_price)
+                                success = execute_nobitex_order("buy" if state.position_type == "short" else "sell", order_size, n_price, is_margin=True)
                                 
                                 if success:
                                     profit = abs(state.entry_spread - current_spread)
@@ -951,7 +949,6 @@ def arbitrage_alert_loop():
 # ================= ترد ۶: گزارش شبانه =================
 last_report_date = ""
 def daily_report_loop():
-    # ... (کدهای گزارش شبانه بدون تغییر) ...
     global last_report_date
     time.sleep(30)
     while True:
@@ -1157,7 +1154,6 @@ def api_scan_pump_dump():
 
 @app.route('/scan_binance', methods=['GET'])
 def scan_binance():
-    # ... (کدهای اسکنر بایننس بدون تغییر) ...
     try:
         url = "https://data-api.binance.vision/api/v3/ticker/24hr"
         headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
@@ -1209,7 +1205,6 @@ def scan_arbitrage():
 
 @app.route('/grid/status', methods=['GET'])
 def grid_status():
-    # ... (کدهای بدون تغییر) ...
     state = GridState.query.first()
     return jsonify({
         "is_active": state.is_active, "symbol": state.symbol, "upper_price": state.upper_price,
@@ -1218,7 +1213,6 @@ def grid_status():
 
 @app.route('/grid/toggle', methods=['POST'])
 def grid_toggle():
-    # ... (کدهای بدون تغییر) ...
     state = GridState.query.first()
     state.is_active = not state.is_active
     db.session.commit()
@@ -1227,7 +1221,6 @@ def grid_toggle():
 
 @app.route('/grid/set_params', methods=['POST'])
 def grid_set_params():
-    # ... (کدهای بدون تغییر) ...
     state = GridState.query.first()
     data = request.json
     if data.get('upper') and data.get('lower') and data.get('symbol'):
@@ -1255,7 +1248,6 @@ def arb_bot_toggle():
     add_arb_log("User turned the Arb Bot " + ("ON" if state.is_active else "OFF"))
     return jsonify({"status": "success", "is_active": state.is_active})
 
-# 🆕 مسیر اضطراری برای ریست کردن وضعیت ربات آربیتراژ
 @app.route('/arb_bot/force_reset', methods=['POST'])
 def arb_bot_force_reset():
     state = ArbBotState.query.first()
@@ -1268,7 +1260,6 @@ def arb_bot_force_reset():
 
 @app.route('/analyze', methods=['POST', 'OPTIONS'])
 def analyze_chart():
-    # ... (کدهای بدون تغییر) ...
     if request.method == 'OPTIONS': return jsonify({"status": "ok"}), 200
     if 'image' not in request.files: return jsonify({"error": "عکسی ارسال نشده"}), 400
     try:
