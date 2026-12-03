@@ -309,7 +309,19 @@ def execute_nobitex_order(order_type, amount, price=0, is_margin=False):
         
     try:
         res = requests.post(url, headers=headers, data=data, timeout=10)
-        res_data = res.json()
+        
+        # 🆕 بررسی دقیق کد وضعیت HTTP
+        if res.status_code != 200:
+            add_log(f"❌ خطای HTTP {res.status_code} از نوبیتکس. پاسخ: {res.text[:100]}")
+            return False
+            
+        # 🆕 تلاش برای خواندن JSON (اگر نوبیتکس HTML برگرداند، اینجا مدیریت می‌شود)
+        try:
+            res_data = res.json()
+        except ValueError:
+            add_log(f"❌ پاسخ نامعتبر از نوبیتکس (HTML دریافت شد): {res.text[:100]}")
+            return False
+            
         if res_data.get('status') == 'ok':
             order_id = res_data.get('order', {}).get('id')
             add_log(f"✅ سفارش {'MARIGIN' if is_margin else 'SPOT'} {data.get('execution')} {order_type} ثبت شد. (ID: {order_id})")
@@ -318,7 +330,7 @@ def execute_nobitex_order(order_type, amount, price=0, is_margin=False):
             add_log(f"❌ خطای نوبیتکس: {res.text}")
             return False
     except Exception as e:
-        add_log(f"❌ خطای ارتباط: {e}")
+        add_log(f"❌ خطای ارتباط شبکه: {e}")
         return False
 
 # ================= اندیکاتورها =================
