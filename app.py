@@ -749,7 +749,7 @@ def pump_dump_auto_loop():
             results = perform_pump_dump_scan()
             current_time = time.time()
             for item in results:
-                if item['score'] >= 95:
+                if item['score'] >= 80:
                     sym = item['symbol']
                     if sym not in last_alerts or (current_time - last_alerts[sym] > 14400):
                         msg = "رادار پامپ/دامپ: " + str(item['status']) + " برای " + sym + " | قیمت: " + str(round(item['price'], 4)) + " | احتمال: " + str(item['score']) + "%"
