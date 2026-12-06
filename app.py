@@ -34,6 +34,7 @@ MAX_CONSECUTIVE_LOSSES = 3
 MAX_DAILY_TRADES = 10
 ARB_STOP_LOSS_PERCENT = 10.0 
 
+# تخصیص سرمایه
 EMA_ALLOCATION_PERCENT = 0.30  
 GRID_ALLOCATION_PERCENT = 0.20 
 ARB_ALLOCATION_PERCENT = 0.20  
@@ -272,7 +273,6 @@ def check_orderbook_walls(symbol):
     except Exception as e: pass
     return "neutral"
 
-# 🆕 تابع ارسال سفارش با هدرهای کامل و تست دو مسیر
 def execute_nobitex_order(order_type, amount, price=0, is_margin=False):
     state = get_state()
     base_currency = state.active_symbol.replace("USDT", "").lower()
@@ -287,7 +287,6 @@ def execute_nobitex_order(order_type, amount, price=0, is_margin=False):
         add_log("❌ توکن API تنظیم نشده است.")
         return False
 
-    # هدرهای کامل برای دور زدن فایروال
     headers = {
         "Authorization": f"Token {NOBITEX_API_TOKEN.strip()}",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -307,19 +306,13 @@ def execute_nobitex_order(order_type, amount, price=0, is_margin=False):
     else:
         data["execution"] = "market" 
         
-    # 🆕 لیست مسیرهای جایگزین (اگر اولی 404 داد، دومی را امتحان کن)
-    if is_margin:
-        urls = ["https://apiv2.nobitex.ir/margin/orders/add", "https://apiv2.nobitex.ir/margin/orders/add/"]
-    else:
-        urls = ["https://apiv2.nobitex.ir/orders/add", "https://apiv2.nobitex.ir/v2/orders/add", "https://apiv2.nobitex.ir/orders/add/"]
+    urls = ["https://apiv2.nobitex.ir/margin/orders/add", "https://apiv2.nobitex.ir/margin/orders/add/"] if is_margin else ["https://apiv2.nobitex.ir/orders/add", "https://apiv2.nobitex.ir/v2/orders/add", "https://apiv2.nobitex.ir/orders/add/"]
 
     for url in urls:
         try:
-            res = requests.post(url, headers=headers, data=data, timeout=10)
+            res = requests.post(url, headers=headers, data=data, timeout=15)
             
-            # اگر 404 داد، برو سراغ لینک بعدی
-            if res.status_code == 404:
-                continue 
+            if res.status_code == 404: continue 
                 
             res_data = res.json()
             if res_data.get('status') == 'ok':
@@ -478,26 +471,18 @@ def perform_pump_dump_scan():
 
 def get_arbitrage_data():
     try:
-        nobitex_url = "https://apiv2.nobitex.ir/market/stats"
-        nobitex_res = requests.get(nobitex_url, timeout=10)
-        nobitex_data = nobitex_res.json().get('stats', {})
-
-        binance_url = "https://data-api.binance.vision/api/v3/ticker/price"
-        binance_res = requests.get(binance_url, timeout=10)
-        binance_data = {item['symbol']: float(item['price']) for item in binance_res.json()}
-
-        symbols = ["BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "BNB", "TRX", "LTC", "DOT", "SHIB", "AVAX", "LINK", "MATIC", "UNI", "ATOM", "ETC", "XLM", "FIL", "APT"]
-        results = []
-        for sym in symbols:
-            b_symbol = f"{sym}USDT"; n_symbol = f"{sym.lower()}-usdt"
-            if b_symbol in binance_data and n_symbol in nobitex_data:
-                b_price = binance_data[b_symbol]; n_price = float(nobitex_data[n_symbol]['latest'])
-                if b_price > 0:
-                    spread = ((n_price - b_price) / b_price) * 100
-                    results.append({"symbol": sym, "binance_price": b_price, "nobitex_price": n_price, "spread": round(spread, 2)})
-        results.sort(key=lambda x: abs(x['spread']), reverse=True)
-        return results
-    except Exception as e: return []
+        # 🆕 دریافت دیتای بایننس از طریق سرور رندر
+        render_url = "https://nobitex-bot-5fs4.onrender.com/scan_arbitrage"
+        res = requests.get(render_url, timeout=60) 
+        
+        if res.status_code == 200:
+            return res.json()
+        else:
+            print(f"Render Server Error: {res.status_code}")
+            return []
+    except Exception as e:
+        print(f"Proxy Arbitrage Error: {e}")
+        return []
 
 # ================= ربات EMA =================
 def bot_logic_loop():
@@ -658,7 +643,6 @@ def grid_logic_loop():
                         if current_price <= state.lower_price:
                             if grid_last_action != "BUY":
                                 add_grid_log(f"🟢 [GRID] Price hit LOWER bound (${current_price}). Firing BUY order.")
-                                # 🆕 فقط در صورت موفقیت ثبت می‌شود
                                 success = execute_nobitex_order("buy", order_size, current_price)
                                 if success:
                                     db.session.add(TradeHistory(symbol=state.symbol, trade_type="grid_buy", entry_price=current_price, exit_price=current_price, pnl_percent=0, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="GRID"))
@@ -669,7 +653,6 @@ def grid_logic_loop():
                         elif current_price >= state.upper_price:
                             if grid_last_action != "SELL":
                                 add_grid_log(f"🔴 [GRID] Price hit UPPER bound (${current_price}). Firing SELL order.")
-                                # 🆕 فقط در صورت موفقیت ثبت می‌شود
                                 success = execute_nobitex_order("sell", order_size, current_price)
                                 if success:
                                     db.session.add(TradeHistory(symbol=state.symbol, trade_type="grid_sell", entry_price=current_price, exit_price=current_price, pnl_percent=0, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="GRID"))
@@ -749,6 +732,7 @@ def pump_dump_auto_loop():
             results = perform_pump_dump_scan()
             current_time = time.time()
             for item in results:
+                # 🆕 آستانه حساسیت به 80 کاهش یافت
                 if item['score'] >= 80:
                     sym = item['symbol']
                     if sym not in last_alerts or (current_time - last_alerts[sym] > 14400):
@@ -886,36 +870,22 @@ def close_position():
 @app.route('/scan_pump_dump', methods=['GET'])
 def api_scan_pump_dump(): return jsonify(perform_pump_dump_scan())
 
+# 🆕 مسیرهای پروکسی برای اسکن بایننس (به جای تماس مستقیم، از رندر می‌گیرند)
 @app.route('/scan_binance', methods=['GET'])
-def scan_binance():
+def scan_binance_proxy():
     try:
-        url = "https://data-api.binance.vision/api/v3/ticker/24hr"; headers = {'User-Agent': 'Mozilla/5.0'}
-        res = requests.get(url, headers=headers, timeout=15)
-        if res.status_code != 200: return jsonify({"error": f"خطای بایننس (کد {res.status_code})."}), 500
-        data = res.json()
-        if not isinstance(data, list): return jsonify({"error": "فرمت داده نامعتبر است."}), 500
-        blacklist = ['USDC', 'FDUSD', 'TUSD', 'USDP', 'DAI', 'BUSD', 'AEUR', 'RLUSD', 'USD1', 'U', 'EUR', 'GBP', 'MATIC']
-        usdt_pairs = []
-        for item in data:
-            symbol = item.get('symbol', '')
-            if symbol.endswith('USDT') and not symbol.endswith('UPUSDT') and not symbol.endswith('DOWNUSDT'):
-                base_coin = symbol.replace('USDT', '')
-                if base_coin in blacklist: continue
-                try:
-                    vol = float(item.get('quoteVolume', 0)); price = float(item.get('lastPrice', 0)); change = float(item.get('priceChangePercent', 0))
-                    if vol > 5000000: usdt_pairs.append({"symbol": base_coin, "full_symbol": symbol, "price": price, "change_24h": change, "volume": vol})
-                except ValueError: continue
-        if not usdt_pairs: return jsonify({"error": "هیچ ارز معتبری یافت نشد."}), 500
-        usdt_pairs.sort(key=lambda x: x['change_24h'], reverse=True)
-        gainers = usdt_pairs[:5]; losers = usdt_pairs[-5:]; losers.reverse()
-        return jsonify({"gainers": gainers, "losers": losers})
+        res = requests.get("https://nobitex-bot-5fs4.onrender.com/scan_binance", timeout=60)
+        if res.status_code == 200: return jsonify(res.json())
+        return jsonify({"error": "Render server error."}), 500
     except Exception as e: return jsonify({"error": str(e)}), 500
 
 @app.route('/scan_arbitrage', methods=['GET'])
-def scan_arbitrage():
-    results = get_arbitrage_data()
-    if not results: return jsonify({"error": "خطا در دریافت داده"}), 500
-    return jsonify(results[:10])
+def scan_arbitrage_proxy():
+    try:
+        res = requests.get("https://nobitex-bot-5fs4.onrender.com/scan_arbitrage", timeout=60)
+        if res.status_code == 200: return jsonify(res.json())
+        return jsonify({"error": "Render server error."}), 500
+    except Exception as e: return jsonify({"error": str(e)}), 500
 
 @app.route('/grid/status', methods=['GET'])
 def grid_status():
