@@ -176,6 +176,7 @@ radar_memory = {}
 mtf_cache = {}
 movers_cache = {}
 last_movers_time = 0
+failed_targets_cooldown = {} # 🆕 جلوگیری از تکرار ارزهای خطادار
 
 # ================= 🆕 فاز ۲: WebSocket =================
 live_prices = {}
@@ -207,10 +208,8 @@ def on_ws_close(ws, close_status_code, close_msg):
 def on_ws_open(ws):
     global ws_connected
     ws_connected = True
-    # Centrifugo Connect
     ws.send(json.dumps({"id": 1, "connect": {}}))
-    # Subscribe to Tickers (Add symbols as needed)
-    symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ARBUSDT"]
+    symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ARBUSDT", "AUSDT"]
     for i, sym in enumerate(symbols):
         ws.send(json.dumps({"id": i+2, "subscribe": {"channel": f"public:ticker-{sym}"}}))
 
@@ -230,7 +229,8 @@ def add_log(message):
     new_log = f"[{timestamp}] {message}"
     current_logs = state.logs.split('\n') if state.logs else []
     current_logs.insert(0, new_log)
-    state.logs = '\n'.join(current_logs[:10])
+    # 🆕 افزایش ظرفیت لاگ از 10 به 30 خط
+    state.logs = '\n'.join(current_logs[:30])
     db.session.commit()
     print(new_log)
 
@@ -240,7 +240,7 @@ def add_grid_log(message):
     new_log = f"[{timestamp}] {message}"
     current_logs = state.logs.split('\n') if state.logs else []
     current_logs.insert(0, new_log)
-    state.logs = '\n'.join(current_logs[:10])
+    state.logs = '\n'.join(current_logs[:30])
     db.session.commit()
     print(new_log)
 
@@ -250,7 +250,7 @@ def add_arb_log(message):
     new_log = f"[{timestamp}] {message}"
     current_logs = state.logs.split('\n') if state.logs else []
     current_logs.insert(0, new_log)
-    state.logs = '\n'.join(current_logs[:10])
+    state.logs = '\n'.join(current_logs[:30])
     db.session.commit()
     print(new_log)
 
@@ -457,7 +457,7 @@ def perform_pump_dump_scan():
             ohlc = get_ohlc_data(symbol=sym, resolution=15, limit=30)
             if not ohlc or len(ohlc['close']) < 25: continue
             closes = ohlc['close'][:-1]; volumes = ohlc['volume'][:-1]; opens = ohlc['open'][:-1]
-            current_price = live_prices.get(sym, closes[-1]) # 🆕 استفاده از قیمت WebSocket
+            current_price = live_prices.get(sym, closes[-1])
             current_open = opens[-1]; current_vol = volumes[-1]
             avg_vol = sum(volumes[-20:]) / 20; vol_ratio = current_vol / avg_vol if avg_vol > 0 else 1
             if current_vol == 0: continue
@@ -492,9 +492,9 @@ def get_arbitrage_data():
         return []
     except Exception: return []
 
-# ================= ربات EMA (هیبرید) =================
+# ================= ربات EMA =================
 def bot_logic_loop():
-    global movers_cache, last_movers_time
+    global movers_cache, last_movers_time, failed_targets_cooldown
     last_squeeze_log_time = 0; last_adx_log_time = 0     
     while True:
         with app.app_context():
@@ -512,7 +512,7 @@ def bot_logic_loop():
             
             if state and state.is_active:
                 try:
-                    # 🆕 اولویت ۱: Movers Hunter (مستقل)
+                    # اولویت ۱: Movers Hunter
                     if state.active_strategy == "movers_hunter":
                         if time.time() - last_movers_time > 300:
                             movers_cache = get_nobitex_movers()
@@ -536,15 +536,19 @@ def bot_logic_loop():
                             except Exception: return None
 
                         for gainer in movers_cache.get("gainers", []):
-                            sym = f"{gainer['symbol']}USDT"; analysis = analyze_target(sym)
+                            sym = f"{gainer['symbol']}USDT"
+                            if time.time() - failed_targets_cooldown.get(sym, 0) < 300: continue # 🆕 کول‌داون
+                            analysis = analyze_target(sym)
                             if analysis and 40 < analysis["rsi"] < 60: best_target = sym; signal = "long"; selected_ohlc = analysis["ohlc"]; add_log(f"🚀 Momentum: {sym} (RSI: {round(analysis['rsi'],2)})."); break
                         if not best_target and movers_cache.get("losers"):
                             for loser in movers_cache["losers"]:
-                                sym = f"{loser['symbol']}USDT"; analysis = analyze_target(sym)
+                                sym = f"{loser['symbol']}USDT"
+                                if time.time() - failed_targets_cooldown.get(sym, 0) < 300: continue # 🆕 کول‌داون
+                                analysis = analyze_target(sym)
                                 if analysis and analysis["rsi"] < 30 and analysis["price"] <= analysis["lower_bb"]: best_target = sym; signal = "long"; selected_ohlc = analysis["ohlc"]; add_log(f"🎯 Dip: {sym} (RSI: {round(analysis['rsi'],2)})."); break
                         
                         if best_target and signal == "long" and selected_ohlc:
-                            new_symbol = best_target; state.active_symbol = new_symbol 
+                            new_symbol = best_target
                             current_price = live_prices.get(new_symbol, selected_ohlc['close'][-1])
                             spread_ok = False
                             try:
@@ -554,7 +558,7 @@ def bot_logic_loop():
                                     if ob_data.get('bids') and ob_data.get('asks'):
                                         spread_pct = ((float(ob_data['asks'][0][0]) - float(ob_data['bids'][0][0])) / float(ob_data['bids'][0][0])) * 100
                                         if spread_pct <= 1.0: spread_ok = True
-                                        else: add_log(f"🛑 Spread Reject: {new_symbol} ({round(spread_pct, 2)}%).")
+                                        else: add_log(f"🛑 Spread Reject: {new_symbol} ({round(spread_pct, 2)}%)."); failed_targets_cooldown[new_symbol] = time.time()
                             except Exception: pass
                             
                             if spread_ok:
@@ -565,11 +569,14 @@ def bot_logic_loop():
                                     size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
                                     if (size * current_price) < 10.5: size = round(10.5 / current_price, 4)
                                     if size > 0 and execute_nobitex_order("buy", size, current_price):
+                                        state.active_symbol = new_symbol
                                         state.in_position = True; state.position_type = "long"; state.entry_price = current_price; state.stop_loss = sl_price; state.take_profit = current_price + (atr * 4); state.position_size = size; state.daily_trades_count += 1; state.partial_tp_hit = False; db.session.commit()
                                         msg = f"ربات: LONG {new_symbol} باز شد! (Momentum Hunter)"; add_log(msg); send_bale_notification(msg)
+                                    else:
+                                        failed_targets_cooldown[new_symbol] = time.time() # 🆕 ثبت خطا برای کول‌داون
                         time.sleep(5); continue
                     
-                    # 🆕 اولویت ۲: استراتژی‌های روندی
+                    # اولویت ۲: استراتژی‌های روندی
                     current_symbol = state.active_symbol
                     if not state.in_position:
                         any_open_position = BotState.query.filter_by(in_position=True).first()
@@ -679,7 +686,7 @@ def bot_logic_loop():
                                     add_log("STOP LOSS HIT! PnL: " + str(round(pnl, 2)) + "%"); send_bale_notification(f"ربات: حد ضرر فعال شد. (PnL: {round(pnl, 2)}%)")
                                     state.in_position = False; state.daily_pnl_percent += pnl; state.consecutive_losses += 1; state.partial_tp_hit = False; db.session.commit()
                 except Exception as e: add_log(f"Loop Error: {e}")
-        time.sleep(2) # 🆕 افزایش سرعت حلقه اصلی به ۲ ثانیه
+        time.sleep(2)
 
 # ================= ربات گرید =================
 def grid_logic_loop():
@@ -712,7 +719,7 @@ def grid_logic_loop():
                             level_name = f"Level_{current_level_index}"
                             if last_logged_level != level_name: add_grid_log(f"⚪ [GRID] Level {current_level_index} (${round(current_price, 2)})."); last_logged_level = level_name
                 except Exception as e: print(f"Grid Loop Error: {e}")
-        time.sleep(5) # 🆕 افزایش سرعت گرید
+        time.sleep(5)
 
 # ================= ربات آربیتراژ =================
 def arb_bot_logic_loop():
@@ -812,7 +819,7 @@ threads_started = False
 def start_background_threads():
     global threads_started
     if not threads_started:
-        threading.Thread(target=start_ws, daemon=True).start() # 🆕 شروع وب‌سوکت
+        threading.Thread(target=start_ws, daemon=True).start()
         threading.Thread(target=bot_logic_loop, daemon=True).start()
         threading.Thread(target=pump_dump_auto_loop, daemon=True).start()
         threading.Thread(target=arbitrage_alert_loop, daemon=True).start()
