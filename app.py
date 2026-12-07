@@ -256,7 +256,6 @@ def get_ohlc_data(symbol, resolution=60, limit=50):
         except Exception: pass
     return None
 
-# 🆕 تابع دریافت ارزهای پرنوسان نوبیتکس (با فیلتر حجم اصلاح شده)
 def get_nobitex_movers():
     try:
         url = "https://apiv2.nobitex.ir/market/stats"
@@ -271,7 +270,7 @@ def get_nobitex_movers():
                     day_change = float(info.get('dayChange', 0))
                     volume_usdt = float(info.get('volumeDst', 0)) 
                     
-                    if latest > 0 and volume_usdt > 5000: # فیلتر 5000 تتر
+                    if latest > 0 and volume_usdt > 5000: 
                         usdt_pairs.append({
                             "symbol": sym.replace("-usdt", "").upper(),
                             "price": latest,
@@ -540,9 +539,8 @@ def bot_logic_loop():
             
             if state and state.is_active:
                 try:
-                    # 🆕 استراتژی شکارچی بازار (Movers Hunter) با فیلترهای حرفه‌ای
+                    # 🆕 استراتژی شکارچی بازار (Movers Hunter) با لاگ‌های شفاف
                     if state.active_strategy == "movers_hunter":
-                        # کش کردن لیست ارزها برای جلوگیری از بلاک شدن API
                         if time.time() - last_movers_time > 300:
                             movers_cache = get_nobitex_movers()
                             last_movers_time = time.time()
@@ -558,7 +556,6 @@ def bot_logic_loop():
                                 
                                 closes = ohlc['close'][:-1]
                                 volumes = ohlc['volume'][:-1]
-                                current_price = ohlc['close'][-1]
                                 current_vol = volumes[-1]
                                 avg_vol = sum(volumes[-20:]) / 20
                                 
@@ -578,7 +575,7 @@ def bot_logic_loop():
                                 std_dev = variance ** 0.5
                                 lower_bb = sma20 - (2 * std_dev)
                                 
-                                return {"rsi": rsi, "price": current_price, "lower_bb": lower_bb, "ohlc": ohlc}
+                                return {"rsi": rsi, "price": ohlc['close'][-1], "lower_bb": lower_bb, "ohlc": ohlc}
                             except Exception:
                                 return None
 
@@ -605,11 +602,12 @@ def bot_logic_loop():
                                     add_log(f"🎯 Dip Hunter Pro: {sym} oversold at lower BB (RSI: {round(analysis['rsi'],2)}).")
                                     break
                         
-                        # ۳. اجرای معامله در صورت پیدا شدن هدف
+                        # ۳. اجرای معامله
                         if best_target and signal == "long" and selected_ohlc:
                             new_symbol = best_target
                             state.active_symbol = new_symbol 
                             current_price = selected_ohlc['close'][-1]
+                            add_log(f"🔍 Checking execution for {new_symbol} at ${current_price}...")
                             
                             # فیلتر اسپرد
                             spread_ok = False
@@ -621,24 +619,46 @@ def bot_logic_loop():
                                     if ob_data.get('status') == 'ok' and ob_data.get('bids') and ob_data.get('asks'):
                                         best_bid = float(ob_data['bids'][0][0])
                                         best_ask = float(ob_data['asks'][0][0])
-                                        if ((best_ask - best_bid) / best_bid) <= 0.01: 
+                                        spread_pct = ((best_ask - best_bid) / best_bid) * 100
+                                        if spread_pct <= 1.0: 
                                             spread_ok = True
                                         else:
-                                            add_log(f"🛑 Spread Reject: {new_symbol} spread too high.")
-                            except Exception: pass
-                            
+                                            add_log(f"🛑 Spread Reject: {new_symbol} spread is {round(spread_pct, 2)}% (Max 1%).")
+                                    else:
+                                        add_log(f"🛑 Spread Reject: Orderbook invalid for {new_symbol}")
+                                else:
+                                    add_log(f"🛑 Spread Reject: Orderbook failed (HTTP {ob_res.status_code})")
+                            except Exception as e:
+                                add_log(f"🛑 Spread Reject: Connection error: {e}")
+
                             if spread_ok:
                                 balance = get_allocated_balance("EMA") 
                                 atr = calculate_atr(selected_ohlc['high'], selected_ohlc['low'], selected_ohlc['close'], 14)
                                 if atr:
                                     sl_price = current_price - (atr * 3.0) 
                                     size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
-                                    if size > 0 and execute_nobitex_order("buy", size, current_price):
-                                        state.in_position = True; state.position_type = "long"; state.entry_price = current_price; state.stop_loss = sl_price
-                                        state.take_profit = current_price + (atr * 4); state.position_size = size; state.daily_trades_count += 1; db.session.commit()
-                                        msg = f"ربات: LONG {new_symbol} باز شد! (Momentum Hunter)"; add_log(msg); send_bale_notification(msg)
-                        time.sleep(5)
-                        continue 
+                                    
+                                    order_value_usdt = size * current_price
+                                    add_log(f"💰 Bal: ${round(balance, 2)} | Size: {size} {new_symbol.replace('USDT','')} (${round(order_value_usdt, 2)})")
+                                    
+                                    # 🆕 تنظیم حداقل حجم سفارش
+                                    min_order_value = 10.5
+                                    if order_value_usdt < min_order_value:
+                                        required_size = round(min_order_value / current_price, 4)
+                                        add_log(f"⚠️ Size too small (${round(order_value_usdt, 2)}). Boosting to minimum order size (${min_order_value} = {required_size} {new_symbol.replace('USDT','')}).")
+                                        size = required_size
+                                    
+                                    if size > 0:
+                                        if execute_nobitex_order("buy", size, current_price):
+                                            state.in_position = True; state.position_type = "long"; state.entry_price = current_price; state.stop_loss = sl_price
+                                            state.take_profit = current_price + (atr * 4); state.position_size = size; state.daily_trades_count += 1; db.session.commit()
+                                            msg = f"ربات: LONG {new_symbol} باز شد! (Momentum Hunter)"; add_log(msg); send_bale_notification(msg)
+                                    else:
+                                        add_log(f"❌ Reject: Calculated size is 0.")
+                                else:
+                                    add_log(f"❌ Reject: ATR calculation failed.")
+                            time.sleep(5)
+                            continue
                     
                     # بقیه استراتژی‌ها (EMA, MACD, Dip Hunter معمولی)
                     current_symbol = state.active_symbol
