@@ -254,6 +254,43 @@ def get_ohlc_data(symbol, resolution=60, limit=50):
         except Exception: pass
     return None
 
+# 🆕 تابع دریافت ارزهای پرنوسان نوبیتکس (Top Movers)
+def get_nobitex_movers():
+    try:
+        url = "https://apiv2.nobitex.ir/market/stats"
+        res = requests.get(url, timeout=10)
+        data = res.json().get('stats', {})
+        
+        usdt_pairs = []
+        for sym, info in data.items():
+            if sym.endswith('-usdt'):
+                try:
+                    latest = float(info.get('latest', 0))
+                    day_change = float(info.get('dayChange', 0))
+                    volume = float(info.get('volumeSrc', 0)) 
+                    
+                    # فیلتر: فقط ارزهایی که حجم معاملات بالایی دارند (حداقل ۵۰ میلیون تومان)
+                    if latest > 0 and volume > 50000000:
+                        usdt_pairs.append({
+                            "symbol": sym.replace("-usdt", "").upper(),
+                            "price": latest,
+                            "change": day_change,
+                            "volume": volume
+                        })
+                except Exception:
+                    continue
+                    
+        usdt_pairs.sort(key=lambda x: x['change'], reverse=True)
+        
+        gainers = usdt_pairs[:3] 
+        losers = usdt_pairs[-3:] 
+        losers.reverse() 
+        
+        return {"gainers": gainers, "losers": losers}
+    except Exception as e:
+        print(f"Movers Scan Error: {e}")
+        return {"gainers": [], "losers": []}
+
 def check_orderbook_walls(symbol):
     try:
         url = f"https://apiv2.nobitex.ir/v2/orderbook/{symbol}"
@@ -471,20 +508,13 @@ def perform_pump_dump_scan():
 
 def get_arbitrage_data():
     try:
-        # 🆕 دریافت دیتای بایننس از طریق سرور رندر
         render_url = "https://nobitex-bot-5fs4.onrender.com/scan_arbitrage"
-        res = requests.get(render_url, timeout=60) 
-        
-        if res.status_code == 200:
-            return res.json()
-        else:
-            print(f"Render Server Error: {res.status_code}")
-            return []
-    except Exception as e:
-        print(f"Proxy Arbitrage Error: {e}")
+        res = requests.get(render_url, timeout=90) 
+        if res.status_code == 200: return res.json()
         return []
+    except Exception as e: return []
 
-# ================= ربات EMA =================
+# ================= ربات EMA (با شکارچی بازار) =================
 def bot_logic_loop():
     last_squeeze_log_time = 0; last_adx_log_time = 0     
     while True:
@@ -508,6 +538,23 @@ def bot_logic_loop():
             
             if state and state.is_active:
                 try:
+                    # 🆕 استراتژی شکارچی بازار (Movers Hunter)
+                    if state.active_strategy == "movers_hunter":
+                        movers = get_nobitex_movers()
+                        best_target = None
+                        # انتخاب بهترین ارز با بیشترین افت برای شکار پامپ امدادی
+                        if movers["losers"]:
+                            best_target = movers["losers"][0]
+                        
+                        if best_target:
+                            new_symbol = f"{best_target['symbol']}USDT"
+                            if state.active_symbol != new_symbol:
+                                state.active_symbol = new_symbol
+                                db.session.commit()
+                                add_log(f"🎯 Movers Hunter: Target changed to {new_symbol} (Change: {best_target['change']}%)")
+                        time.sleep(5)
+                        # بعد از تغییر ارز، حلقه ادامه پیدا می‌کند تا ارز جدید تحلیل شود
+                    
                     current_symbol = state.active_symbol
                     if not state.in_position:
                         any_open_position = BotState.query.filter_by(in_position=True).first()
@@ -552,12 +599,24 @@ def bot_logic_loop():
                                 avg_loss = sum(losses[-14:]) / 14 if len(losses) >= 14 else 0
                                 rsi = 100 - (100 / (1 + (avg_gain / avg_loss))) if avg_loss > 0 else 100
                                 if rsi < 30: signal = "long"; add_log(f"🩸 DIP DETECTED! RSI is {round(rsi,2)}. Preparing to buy.")
+                            elif strategy == "movers_hunter":
+                                # در این استراتژی، از منطق Dip Hunter استفاده می‌کنیم
+                                gains, losses = [], []
+                                for i in range(1, len(close_prices)):
+                                    change = close_prices[i] - close_prices[i-1]
+                                    gains.append(change if change > 0 else 0); losses.append(abs(change) if change < 0 else 0)
+                                avg_gain = sum(gains[-14:]) / 14 if len(gains) >= 14 else 0
+                                avg_loss = sum(losses[-14:]) / 14 if len(losses) >= 14 else 0
+                                rsi = 100 - (100 / (1 + (avg_gain / avg_loss))) if avg_loss > 0 else 100
+                                if rsi < 35: # کمی بازتر برای شکارچی
+                                    signal = "long"
+                                    add_log(f"🎯 Movers Hunter: RSI is {round(rsi,2)}. Preparing to buy the dip on {current_symbol}.")
 
                             if radar_force_short: signal = "short"
                             elif radar_force_long: signal = "long"
 
                             if signal and atr:
-                                if strategy != "dip_hunter":
+                                if strategy not in ["dip_hunter", "movers_hunter"]:
                                     mtf_trend = get_mtf_trend(current_symbol)
                                     if signal == "long" and ("bearish" in mtf_trend): add_log(f"🛑 MTF Reject: LONG ignored."); time.sleep(5); continue
                                     if signal == "short" and ("bullish" in mtf_trend): add_log(f"🛑 MTF Reject: SHORT ignored."); time.sleep(5); continue
@@ -568,7 +627,7 @@ def bot_logic_loop():
 
                                 balance = get_allocated_balance("EMA") 
                                 if signal == "long":
-                                    sl_multiplier = 3.0 if strategy == "dip_hunter" else 2.0
+                                    sl_multiplier = 3.0 if strategy in ["dip_hunter", "movers_hunter"] else 2.0
                                     sl_price = current_price - (atr * sl_multiplier) 
                                     size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
                                     if size > 0 and execute_nobitex_order("buy", size, current_price):
@@ -585,6 +644,7 @@ def bot_logic_loop():
                             else: add_log("Analyzing " + current_symbol + "... Waiting for signal.")
 
                         elif state.in_position:
+                            # ... (کدهای مدیریت پوزیشن باز دقیقا مثل قبل) ...
                             atr = calculate_atr(ohlc['high'], ohlc['low'], close_prices, 14)
                             if state.position_type == "long":
                                 if current_price >= state.take_profit:
@@ -732,7 +792,6 @@ def pump_dump_auto_loop():
             results = perform_pump_dump_scan()
             current_time = time.time()
             for item in results:
-                # 🆕 آستانه حساسیت به 80 کاهش یافت
                 if item['score'] >= 80:
                     sym = item['symbol']
                     if sym not in last_alerts or (current_time - last_alerts[sym] > 14400):
@@ -870,11 +929,13 @@ def close_position():
 @app.route('/scan_pump_dump', methods=['GET'])
 def api_scan_pump_dump(): return jsonify(perform_pump_dump_scan())
 
-# 🆕 مسیرهای پروکسی برای اسکن بایننس (به جای تماس مستقیم، از رندر می‌گیرند)
+@app.route('/scan_movers', methods=['GET'])
+def scan_movers(): return jsonify(get_nobitex_movers())
+
 @app.route('/scan_binance', methods=['GET'])
 def scan_binance_proxy():
     try:
-        res = requests.get("https://nobitex-bot-5fs4.onrender.com/scan_binance", timeout=60)
+        res = requests.get("https://nobitex-bot-5fs4.onrender.com/scan_binance", timeout=90)
         if res.status_code == 200: return jsonify(res.json())
         return jsonify({"error": "Render server error."}), 500
     except Exception as e: return jsonify({"error": str(e)}), 500
@@ -882,7 +943,7 @@ def scan_binance_proxy():
 @app.route('/scan_arbitrage', methods=['GET'])
 def scan_arbitrage_proxy():
     try:
-        res = requests.get("https://nobitex-bot-5fs4.onrender.com/scan_arbitrage", timeout=60)
+        res = requests.get("https://nobitex-bot-5fs4.onrender.com/scan_arbitrage", timeout=90)
         if res.status_code == 200: return jsonify(res.json())
         return jsonify({"error": "Render server error."}), 500
     except Exception as e: return jsonify({"error": str(e)}), 500
