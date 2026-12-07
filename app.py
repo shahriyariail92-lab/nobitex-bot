@@ -171,6 +171,8 @@ with app.app_context():
 
 radar_memory = {} 
 mtf_cache = {}
+movers_cache = {}
+last_movers_time = 0
 
 def add_log(message):
     state = get_state()
@@ -254,7 +256,7 @@ def get_ohlc_data(symbol, resolution=60, limit=50):
         except Exception: pass
     return None
 
-# 🆕 تابع اصلاح شده دریافت ارزهای پرنوسان نوبیتکس (تطابق با اپلیکیشن)
+# 🆕 تابع دریافت ارزهای پرنوسان نوبیتکس (با فیلتر حجم اصلاح شده)
 def get_nobitex_movers():
     try:
         url = "https://apiv2.nobitex.ir/market/stats"
@@ -267,11 +269,9 @@ def get_nobitex_movers():
                 try:
                     latest = float(info.get('latest', 0))
                     day_change = float(info.get('dayChange', 0))
-                    
-                    # 🆕 اصلاح: فیلتر حجم را به 5000 تتر کاهش دادیم تا ارزهای پرنوسان از دست نروند
                     volume_usdt = float(info.get('volumeDst', 0)) 
                     
-                    if latest > 0 and volume_usdt > 5000:
+                    if latest > 0 and volume_usdt > 5000: # فیلتر 5000 تتر
                         usdt_pairs.append({
                             "symbol": sym.replace("-usdt", "").upper(),
                             "price": latest,
@@ -281,10 +281,8 @@ def get_nobitex_movers():
                 except Exception:
                     continue
                     
-        # مرتب‌سازی بر اساس بیشترین درصد تغییر
         usdt_pairs.sort(key=lambda x: x['change'], reverse=True)
         
-        # انتخاب ۵ ارز برتر
         gainers = usdt_pairs[:5] 
         losers = usdt_pairs[-5:] 
         losers.reverse() 
@@ -293,6 +291,7 @@ def get_nobitex_movers():
     except Exception as e:
         print(f"Movers Scan Error: {e}")
         return {"gainers": [], "losers": []}
+
 def check_orderbook_walls(symbol):
     try:
         url = f"https://apiv2.nobitex.ir/v2/orderbook/{symbol}"
@@ -516,8 +515,9 @@ def get_arbitrage_data():
         return []
     except Exception as e: return []
 
-# ================= ربات EMA (با شکارچی بازار) =================
+# ================= ربات EMA (با شکارچی بازار حرفه‌ای) =================
 def bot_logic_loop():
+    global movers_cache, last_movers_time
     last_squeeze_log_time = 0; last_adx_log_time = 0     
     while True:
         with app.app_context():
@@ -540,23 +540,107 @@ def bot_logic_loop():
             
             if state and state.is_active:
                 try:
-                    # 🆕 استراتژی شکارچی بازار (Movers Hunter)
+                    # 🆕 استراتژی شکارچی بازار (Movers Hunter) با فیلترهای حرفه‌ای
                     if state.active_strategy == "movers_hunter":
-                        movers = get_nobitex_movers()
-                        best_target = None
-                        # انتخاب بهترین ارز با بیشترین افت برای شکار پامپ امدادی
-                        if movers["losers"]:
-                            best_target = movers["losers"][0]
+                        # کش کردن لیست ارزها برای جلوگیری از بلاک شدن API
+                        if time.time() - last_movers_time > 300:
+                            movers_cache = get_nobitex_movers()
+                            last_movers_time = time.time()
                         
-                        if best_target:
-                            new_symbol = f"{best_target['symbol']}USDT"
-                            if state.active_symbol != new_symbol:
-                                state.active_symbol = new_symbol
-                                db.session.commit()
-                                add_log(f"🎯 Movers Hunter: Target changed to {new_symbol} (Change: {best_target['change']}%)")
+                        best_target = None
+                        signal = None
+                        selected_ohlc = None
+                        
+                        def analyze_target(sym):
+                            try:
+                                ohlc = get_ohlc_data(symbol=sym, resolution=15, limit=30)
+                                if not ohlc or len(ohlc['close']) < 25: return None
+                                
+                                closes = ohlc['close'][:-1]
+                                volumes = ohlc['volume'][:-1]
+                                current_price = ohlc['close'][-1]
+                                current_vol = volumes[-1]
+                                avg_vol = sum(volumes[-20:]) / 20
+                                
+                                if avg_vol == 0 or (current_vol / avg_vol) < 1.5: return None
+                                
+                                gains, losses = [], []
+                                for i in range(1, len(closes)):
+                                    change = closes[i] - closes[i-1]
+                                    gains.append(change if change > 0 else 0)
+                                    losses.append(abs(change) if change < 0 else 0)
+                                avg_gain = sum(gains[-14:]) / 14 if len(gains) >= 14 else 0
+                                avg_loss = sum(losses[-14:]) / 14 if len(losses) >= 14 else 0
+                                rsi = 100 - (100 / (1 + (avg_gain / avg_loss))) if avg_loss > 0 else 100
+                                
+                                sma20 = sum(closes[-20:]) / 20
+                                variance = sum((x - sma20) ** 2 for x in closes[-20:]) / 20
+                                std_dev = variance ** 0.5
+                                lower_bb = sma20 - (2 * std_dev)
+                                
+                                return {"rsi": rsi, "price": current_price, "lower_bb": lower_bb, "ohlc": ohlc}
+                            except Exception:
+                                return None
+
+                        # ۱. بررسی ارزهای در حال رشد (Momentum Rider)
+                        for gainer in movers_cache.get("gainers", []):
+                            sym = f"{gainer['symbol']}USDT"
+                            analysis = analyze_target(sym)
+                            if analysis and 40 < analysis["rsi"] < 60:
+                                best_target = sym
+                                signal = "long"
+                                selected_ohlc = analysis["ohlc"]
+                                add_log(f"🚀 Momentum Rider: {sym} in pullback (RSI: {round(analysis['rsi'],2)}).")
+                                break
+                        
+                        # ۲. بررسی ارزهای ریزش‌کرده (Dip Hunter Pro)
+                        if not best_target and movers_cache.get("losers"):
+                            for loser in movers_cache["losers"]:
+                                sym = f"{loser['symbol']}USDT"
+                                analysis = analyze_target(sym)
+                                if analysis and analysis["rsi"] < 30 and analysis["price"] <= analysis["lower_bb"]:
+                                    best_target = sym
+                                    signal = "long"
+                                    selected_ohlc = analysis["ohlc"]
+                                    add_log(f"🎯 Dip Hunter Pro: {sym} oversold at lower BB (RSI: {round(analysis['rsi'],2)}).")
+                                    break
+                        
+                        # ۳. اجرای معامله در صورت پیدا شدن هدف
+                        if best_target and signal == "long" and selected_ohlc:
+                            new_symbol = best_target
+                            state.active_symbol = new_symbol 
+                            current_price = selected_ohlc['close'][-1]
+                            
+                            # فیلتر اسپرد
+                            spread_ok = False
+                            try:
+                                ob_url = f"https://apiv2.nobitex.ir/v2/orderbook/{new_symbol.replace('USDT', '-usdt').lower()}"
+                                ob_res = requests.get(ob_url, timeout=5)
+                                if ob_res.status_code == 200:
+                                    ob_data = ob_res.json()
+                                    if ob_data.get('status') == 'ok' and ob_data.get('bids') and ob_data.get('asks'):
+                                        best_bid = float(ob_data['bids'][0][0])
+                                        best_ask = float(ob_data['asks'][0][0])
+                                        if ((best_ask - best_bid) / best_bid) <= 0.01: 
+                                            spread_ok = True
+                                        else:
+                                            add_log(f"🛑 Spread Reject: {new_symbol} spread too high.")
+                            except Exception: pass
+                            
+                            if spread_ok:
+                                balance = get_allocated_balance("EMA") 
+                                atr = calculate_atr(selected_ohlc['high'], selected_ohlc['low'], selected_ohlc['close'], 14)
+                                if atr:
+                                    sl_price = current_price - (atr * 3.0) 
+                                    size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
+                                    if size > 0 and execute_nobitex_order("buy", size, current_price):
+                                        state.in_position = True; state.position_type = "long"; state.entry_price = current_price; state.stop_loss = sl_price
+                                        state.take_profit = current_price + (atr * 4); state.position_size = size; state.daily_trades_count += 1; db.session.commit()
+                                        msg = f"ربات: LONG {new_symbol} باز شد! (Momentum Hunter)"; add_log(msg); send_bale_notification(msg)
                         time.sleep(5)
-                        # بعد از تغییر ارز، حلقه ادامه پیدا می‌کند تا ارز جدید تحلیل شود
+                        continue 
                     
+                    # بقیه استراتژی‌ها (EMA, MACD, Dip Hunter معمولی)
                     current_symbol = state.active_symbol
                     if not state.in_position:
                         any_open_position = BotState.query.filter_by(in_position=True).first()
@@ -601,111 +685,75 @@ def bot_logic_loop():
                                 avg_loss = sum(losses[-14:]) / 14 if len(losses) >= 14 else 0
                                 rsi = 100 - (100 / (1 + (avg_gain / avg_loss))) if avg_loss > 0 else 100
                                 if rsi < 30: signal = "long"; add_log(f"🩸 DIP DETECTED! RSI is {round(rsi,2)}. Preparing to buy.")
-                             elif strategy == "movers_hunter":
-    # 🆕 شکارچی هوشمند (RSI + Bollinger + Volume)
-    movers = get_nobitex_movers()
-    best_target = None
-    signal = None
-    selected_ohlc = None
-    
-    def analyze_target(sym, change_pct):
-        """تحلیل عمیق یک ارز: RSI، بولینگر و حجم"""
-        try:
-            ohlc = get_ohlc_data(symbol=sym, resolution=15, limit=30)
-            if not ohlc or len(ohlc['close']) < 25: return None, None, None, None
-            
-            closes = ohlc['close'][:-1]
-            volumes = ohlc['volume'][:-1]
-            current_price = ohlc['close'][-1]
-            current_vol = volumes[-1]
-            avg_vol = sum(volumes[-20:]) / 20
-            
-            # 1. فیلتر حجم: حجم فعلی باید حداقل ۱.۵ برابر میانگین باشد
-            vol_ratio = current_vol / avg_vol if avg_vol > 0 else 1
-            if vol_ratio < 1.5: return None, None, None, None
-            
-            # 2. محاسبه RSI
-            gains, losses = [], []
-            for i in range(1, len(closes)):
-                change = closes[i] - closes[i-1]
-                gains.append(change if change > 0 else 0)
-                losses.append(abs(change) if change < 0 else 0)
-            avg_gain = sum(gains[-14:]) / 14 if len(gains) >= 14 else 0
-            avg_loss = sum(losses[-14:]) / 14 if len(losses) >= 14 else 0
-            rsi = 100 - (100 / (1 + (avg_gain / avg_loss))) if avg_loss > 0 else 100
-            
-            # 3. محاسبه باندهای بولینگر
-            sma20 = sum(closes[-20:]) / 20
-            variance = sum((x - sma20) ** 2 for x in closes[-20:]) / 20
-            std_dev = variance ** 0.5
-            lower_band = sma20 - (2 * std_dev)
-            
-            return rsi, current_price, lower_band, vol_ratio
-        except Exception:
-            return None, None, None, None
 
-    # ۱. بررسی ارزهای در حال رشد (Momentum Rider)
-    for gainer in movers["gainers"]:
-        sym = f"{gainer['symbol']}USDT"
-        rsi, price, lower_bb, vol_ratio = analyze_target(sym, gainer['change'])
-        if rsi and 40 < rsi < 60: # سوار شدن بر موج در حین اصلاح
-            best_target = sym
-            signal = "long"
-            selected_ohlc = get_ohlc_data(symbol=sym, resolution=15, limit=30)
-            add_log(f"🚀 Momentum Rider: Target {sym} (RSI: {round(rsi,2)}, VolRatio: {round(vol_ratio,2)}). Preparing to buy.")
-            break
-    
-    # ۲. بررسی ارزهای ریزش‌کرده (Dip Hunter Pro)
-    if not best_target and movers["losers"]:
-        for loser in movers["losers"]:
-            sym = f"{loser['symbol']}USDT"
-            rsi, price, lower_bb, vol_ratio = analyze_target(sym, loser['change'])
-            # شرط خرید: RSI زیر ۳۰ + قیمت زیر باند پایین بولینگر + حجم بالا
-            if rsi and rsi < 30 and price <= lower_bb: 
-                best_target = sym
-                signal = "long"
-                selected_ohlc = get_ohlc_data(symbol=sym, resolution=15, limit=30)
-                add_log(f"🎯 Dip Hunter Pro: Target {sym} (RSI: {round(rsi,2)}, Below BB: True, VolRatio: {round(vol_ratio,2)}). Preparing to buy.")
-                break
-    
-    # اگر هدفی پیدا شد، ارز فعال را تغییر بده
-    if best_target and signal == "long" and selected_ohlc:
-        new_symbol = best_target
-        if state.active_symbol != new_symbol:
-            state.active_symbol = new_symbol
-            db.session.commit()
-            add_log(f"🔄 Movers Hunter: Switched active symbol to {new_symbol}")
-        
-        current_price = selected_ohlc['close'][-1]
-        
-        # فیلتر اسپرد (Spread)
-        try:
-            ob_url = f"https://apiv2.nobitex.ir/v2/orderbook/{new_symbol.lower().replace('usdt', '-usdt')}"
-            ob_res = requests.get(ob_url, timeout=5)
-            if ob_res.status_code == 200:
-                ob_data = ob_res.json()
-                if ob_data.get('status') == 'ok' and ob_data.get('bids') and ob_data.get('asks'):
-                    best_bid = float(ob_data['bids'][0][0])
-                    best_ask = float(ob_data['asks'][0][0])
-                    spread_pct = ((best_ask - best_bid) / best_bid) * 100
-                    if spread_pct > 1.0: 
-                        add_log(f"🛑 Spread Reject: {new_symbol} spread is too high ({round(spread_pct, 2)}%). Skipping.")
-                        signal = None
-        except Exception: pass
-        
-        if signal == "long":
-            balance = get_allocated_balance("EMA") 
-            atr = calculate_atr(selected_ohlc['high'], selected_ohlc['low'], selected_ohlc['close'], 14)
-            if atr:
-                sl_price = current_price - (atr * 3.0) 
-                size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
-                if size > 0 and execute_nobitex_order("buy", size, current_price):
-                    state.in_position = True; state.position_type = "long"; state.entry_price = current_price; state.stop_loss = sl_price
-                    state.take_profit = current_price + (atr * 4); state.position_size = size; state.daily_trades_count += 1; db.session.commit()
-                    msg = f"ربات: LONG {new_symbol} باز شد! (Momentum Hunter)"; add_log(msg); send_bale_notification(msg)
-    time.sleep(5)
-    continue
-                                    
+                            if radar_force_short: signal = "short"
+                            elif radar_force_long: signal = "long"
+
+                            if signal and atr:
+                                if strategy != "dip_hunter":
+                                    mtf_trend = get_mtf_trend(current_symbol)
+                                    if signal == "long" and ("bearish" in mtf_trend): add_log(f"🛑 MTF Reject: LONG ignored."); time.sleep(5); continue
+                                    if signal == "short" and ("bullish" in mtf_trend): add_log(f"🛑 MTF Reject: SHORT ignored."); time.sleep(5); continue
+                                
+                                obi = check_orderbook_walls(current_symbol)
+                                if signal == "long" and obi == "bearish_wall": add_log("🛑 OBI Reject: Strong SELL wall."); time.sleep(5); continue
+                                if signal == "short" and obi == "bullish_wall": add_log("🛑 OBI Reject: Strong BUY wall."); time.sleep(5); continue
+
+                                balance = get_allocated_balance("EMA") 
+                                if signal == "long":
+                                    sl_multiplier = 3.0 if strategy == "dip_hunter" else 2.0
+                                    sl_price = current_price - (atr * sl_multiplier) 
+                                    size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
+                                    if size > 0 and execute_nobitex_order("buy", size, current_price):
+                                        state.in_position = True; state.position_type = "long"; state.entry_price = current_price; state.stop_loss = sl_price
+                                        state.take_profit = current_price + (atr * 4); state.position_size = size; state.daily_trades_count += 1; db.session.commit()
+                                        msg = f"ربات: LONG {current_symbol} باز شد! (استراتژی: {strategy.upper()})"; add_log(msg); send_bale_notification(msg)
+                                elif signal == "short":
+                                    sl_price = current_price + (atr * 2.0) 
+                                    size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
+                                    if size > 0 and execute_nobitex_order("sell", size, current_price):
+                                        state.in_position = True; state.position_type = "short"; state.entry_price = current_price; state.stop_loss = sl_price
+                                        state.take_profit = current_price - (atr * 3); state.position_size = size; state.daily_trades_count += 1; db.session.commit()
+                                        msg = f"ربات: SHORT {current_symbol} باز شد! (استراتژی: {strategy.upper()})"; add_log(msg); send_bale_notification(msg)
+                            else: add_log("Analyzing " + current_symbol + "... Waiting for signal.")
+
+                        elif state.in_position:
+                            atr = calculate_atr(ohlc['high'], ohlc['low'], close_prices, 14)
+                            if state.position_type == "long":
+                                if current_price >= state.take_profit:
+                                    if state.stop_loss < state.take_profit * 0.99: 
+                                        state.stop_loss = state.take_profit * 0.99; state.take_profit = current_price + (atr * 2.0); db.session.commit(); add_log("🚀 Trailing TP Activated!")
+                                elif current_price > state.entry_price * 1.015 and state.stop_loss < state.entry_price:
+                                    state.stop_loss = state.entry_price; db.session.commit(); add_log("Trailing Stop: Breakeven (Long)")
+                                elif atr:
+                                    new_sl = current_price - (atr * 2.0) 
+                                    if new_sl > state.stop_loss and current_price > state.entry_price: state.stop_loss = new_sl; db.session.commit()
+                            elif state.position_type == "short":
+                                if current_price <= state.take_profit:
+                                    if state.stop_loss > state.take_profit * 1.01: 
+                                        state.stop_loss = state.take_profit * 1.01; state.take_profit = current_price - (atr * 2.0); db.session.commit(); add_log("🚀 Trailing TP Activated!")
+                                elif current_price < state.entry_price * 0.985 and state.stop_loss > state.entry_price:
+                                    state.stop_loss = state.entry_price; db.session.commit(); add_log("Trailing Stop: Breakeven (Short)")
+                                elif atr:
+                                    new_sl = current_price + (atr * 2.0) 
+                                    if new_sl < state.stop_loss and current_price < state.entry_price: state.stop_loss = new_sl; db.session.commit()
+
+                            if (state.position_type == "long" and current_price <= state.stop_loss) or (state.position_type == "short" and current_price >= state.stop_loss):
+                                if execute_nobitex_order("sell" if state.position_type == "long" else "buy", state.position_size, current_price):
+                                    raw_pnl = ((current_price - state.entry_price) / state.entry_price) * 100 if state.position_type == "long" else ((state.entry_price - current_price) / state.entry_price) * 100
+                                    pnl = raw_pnl - FEE_PERCENT 
+                                    db.session.add(TradeHistory(symbol=current_symbol, trade_type=state.position_type, entry_price=state.entry_price, exit_price=current_price, pnl_percent=pnl, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="EMA"))
+                                    state.in_position = False; state.daily_pnl_percent += pnl; state.consecutive_losses += 1; db.session.commit()
+                                    add_log("STOP LOSS HIT! PnL: " + str(round(pnl, 2)) + "%"); send_bale_notification(f"ربات: حد ضرر فعال شد. (PnL: {round(pnl, 2)}%)")
+                            elif (state.position_type == "long" and current_price >= state.take_profit) or (state.position_type == "short" and current_price <= state.take_profit):
+                                if execute_nobitex_order("sell" if state.position_type == "long" else "buy", state.position_size, current_price):
+                                    raw_pnl = ((current_price - state.entry_price) / state.entry_price) * 100 if state.position_type == "long" else ((state.entry_price - current_price) / state.entry_price) * 100
+                                    pnl = raw_pnl - FEE_PERCENT
+                                    db.session.add(TradeHistory(symbol=current_symbol, trade_type=state.position_type, entry_price=state.entry_price, exit_price=current_price, pnl_percent=pnl, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="EMA"))
+                                    state.in_position = False; state.daily_pnl_percent += pnl; state.consecutive_losses = 0; db.session.commit()
+                                    add_log("TAKE PROFIT HIT! PnL: " + str(round(pnl, 2)) + "%"); send_bale_notification(f"ربات: حد سود فعال شد. (PnL: {round(pnl, 2)}%)")
+                except Exception as e: add_log(f"Loop Error: {e}")
+        time.sleep(5)
 
 # ================= ربات گرید =================
 def grid_logic_loop():
