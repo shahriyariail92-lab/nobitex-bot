@@ -178,7 +178,7 @@ movers_cache = {}
 last_movers_time = 0
 failed_targets_cooldown = {} # 🆕 جلوگیری از تکرار ارزهای خطادار
 
-# ================= 🆕 فاز ۲: WebSocket =================
+# ================= فاز ۲: WebSocket =================
 live_prices = {}
 ws_connected = False
 
@@ -209,7 +209,7 @@ def on_ws_open(ws):
     global ws_connected
     ws_connected = True
     ws.send(json.dumps({"id": 1, "connect": {}}))
-    symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ARBUSDT", "AUSDT"]
+    symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ARBUSDT", "AUSDT", "GUSDT"]
     for i, sym in enumerate(symbols):
         ws.send(json.dumps({"id": i+2, "subscribe": {"channel": f"public:ticker-{sym}"}}))
 
