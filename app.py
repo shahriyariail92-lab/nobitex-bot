@@ -254,7 +254,7 @@ def get_ohlc_data(symbol, resolution=60, limit=50):
         except Exception: pass
     return None
 
-# 🆕 تابع اصلاح شده دریافت ارزهای پرنوسان نوبیتکس
+# 🆕 تابع اصلاح شده دریافت ارزهای پرنوسان نوبیتکس (تطابق با اپلیکیشن)
 def get_nobitex_movers():
     try:
         url = "https://apiv2.nobitex.ir/market/stats"
@@ -268,31 +268,31 @@ def get_nobitex_movers():
                     latest = float(info.get('latest', 0))
                     day_change = float(info.get('dayChange', 0))
                     
-                    # 🆕 اصلاح باگ: استفاده از volumeDst (حجم به تتر) به جای volumeSrc
+                    # 🆕 اصلاح: فیلتر حجم را به 5000 تتر کاهش دادیم تا ارزهای پرنوسان از دست نروند
                     volume_usdt = float(info.get('volumeDst', 0)) 
                     
-                    # فیلتر: فقط ارزهایی که حجم معاملات تتری بالای 50,000 دارند
-                    if latest > 0 and volume_usdt > 50000:
+                    if latest > 0 and volume_usdt > 5000:
                         usdt_pairs.append({
                             "symbol": sym.replace("-usdt", "").upper(),
                             "price": latest,
                             "change": day_change,
-                            "volume": volume_usdt # حالا حجم به تتر است
+                            "volume": volume_usdt
                         })
                 except Exception:
                     continue
                     
+        # مرتب‌سازی بر اساس بیشترین درصد تغییر
         usdt_pairs.sort(key=lambda x: x['change'], reverse=True)
         
-        gainers = usdt_pairs[:5] # ۵ ارز با بیشترین رشد
-        losers = usdt_pairs[-5:] # ۵ ارز با بیشترین افت
+        # انتخاب ۵ ارز برتر
+        gainers = usdt_pairs[:5] 
+        losers = usdt_pairs[-5:] 
         losers.reverse() 
         
         return {"gainers": gainers, "losers": losers}
     except Exception as e:
         print(f"Movers Scan Error: {e}")
         return {"gainers": [], "losers": []}
-
 def check_orderbook_walls(symbol):
     try:
         url = f"https://apiv2.nobitex.ir/v2/orderbook/{symbol}"
