@@ -36,7 +36,8 @@ MAX_CONSECUTIVE_LOSSES = 3
 MAX_DAILY_TRADES = 10
 ARB_STOP_LOSS_PERCENT = 10.0 
 
-EMA_ALLOCATION_PERCENT = 0.30  
+# 🆕 افزایش سهم EMA به 50% برای پوشش حجم 20 دلاری
+EMA_ALLOCATION_PERCENT = 0.50  
 GRID_ALLOCATION_PERCENT = 0.20 
 ARB_ALLOCATION_PERCENT = 0.20  
 
@@ -271,6 +272,7 @@ def safe_get_request(url, headers=None, retries=3):
         except Exception: time.sleep(2)
     return None
 
+# 🆕 اصلاح تابع خواندن موجودی (حساسیت به حروف کوچک و بزرگ)
 def get_account_balance():
     if TEST_MODE or not NOBITEX_API_TOKEN: return 1000.0
     url = "https://apiv2.nobitex.ir/users/wallets/list"
@@ -281,8 +283,13 @@ def get_account_balance():
             data = res.json()
             if data.get('status') == 'ok':
                 for wallet in data['wallets']:
-                    if wallet['currency'] == 'usdt': return float(wallet['balance'])
-        except Exception: pass
+                    # 🆕 بررسی دقیق تر برای پیدا کردن تتر
+                    if str(wallet.get('currency', '')).lower() == 'usdt':
+                        bal = float(wallet.get('balance', 0.0))
+                        if bal > 0:
+                            return bal
+        except Exception as e: 
+            print(f"Balance Parse Error: {e}")
     return 0.0
 
 def get_allocated_balance(bot_type):
@@ -574,11 +581,11 @@ def bot_logic_loop():
                             if spread_ok:
                                 balance = get_allocated_balance("EMA") 
                                 atr = calculate_atr(selected_ohlc['high'], selected_ohlc['low'], selected_ohlc['close'], 14)
-                                if atr:
+                                if atr and balance > 0:
                                     sl_price = current_price - (atr * 3.0) 
                                     size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
                                     
-                                    # 🆕 افزایش حداقل حجم به 20 دلار
+                                    # 🆕 افزایش حداقل حجم به 20 دلار (با در نظر گرفتن موجودی)
                                     if (size * current_price) < 20.0: 
                                         size = round(20.0 / current_price, 4)
                                     
@@ -592,7 +599,8 @@ def bot_logic_loop():
                                         failed_targets_cooldown[new_symbol] = time.time()
                                         if size <= 0: add_log(f"❌ Reject: Size is 0. Check Balance.")
                                 else:
-                                    add_log(f"❌ Reject: ATR calculation failed.")
+                                    if balance <= 0: add_log(f"❌ Reject: Balance is ${balance}. Please deposit USDT to Spot.")
+                                    else: add_log(f"❌ Reject: ATR calculation failed.")
                                     failed_targets_cooldown[new_symbol] = time.time()
                         time.sleep(5); continue
                     
