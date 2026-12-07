@@ -176,7 +176,7 @@ radar_memory = {}
 mtf_cache = {}
 movers_cache = {}
 last_movers_time = 0
-failed_targets_cooldown = {} # 🆕 جلوگیری از تکرار ارزهای خطادار
+failed_targets_cooldown = {}
 
 # ================= فاز ۲: WebSocket =================
 live_prices = {}
@@ -229,7 +229,6 @@ def add_log(message):
     new_log = f"[{timestamp}] {message}"
     current_logs = state.logs.split('\n') if state.logs else []
     current_logs.insert(0, new_log)
-    # 🆕 افزایش ظرفیت لاگ از 10 به 30 خط
     state.logs = '\n'.join(current_logs[:30])
     db.session.commit()
     print(new_log)
@@ -537,13 +536,13 @@ def bot_logic_loop():
 
                         for gainer in movers_cache.get("gainers", []):
                             sym = f"{gainer['symbol']}USDT"
-                            if time.time() - failed_targets_cooldown.get(sym, 0) < 300: continue # 🆕 کول‌داون
+                            if time.time() - failed_targets_cooldown.get(sym, 0) < 300: continue 
                             analysis = analyze_target(sym)
                             if analysis and 40 < analysis["rsi"] < 60: best_target = sym; signal = "long"; selected_ohlc = analysis["ohlc"]; add_log(f"🚀 Momentum: {sym} (RSI: {round(analysis['rsi'],2)})."); break
                         if not best_target and movers_cache.get("losers"):
                             for loser in movers_cache["losers"]:
                                 sym = f"{loser['symbol']}USDT"
-                                if time.time() - failed_targets_cooldown.get(sym, 0) < 300: continue # 🆕 کول‌داون
+                                if time.time() - failed_targets_cooldown.get(sym, 0) < 300: continue 
                                 analysis = analyze_target(sym)
                                 if analysis and analysis["rsi"] < 30 and analysis["price"] <= analysis["lower_bb"]: best_target = sym; signal = "long"; selected_ohlc = analysis["ohlc"]; add_log(f"🎯 Dip: {sym} (RSI: {round(analysis['rsi'],2)})."); break
                         
@@ -557,9 +556,20 @@ def bot_logic_loop():
                                     ob_data = ob_res.json()
                                     if ob_data.get('bids') and ob_data.get('asks'):
                                         spread_pct = ((float(ob_data['asks'][0][0]) - float(ob_data['bids'][0][0])) / float(ob_data['bids'][0][0])) * 100
-                                        if spread_pct <= 1.0: spread_ok = True
-                                        else: add_log(f"🛑 Spread Reject: {new_symbol} ({round(spread_pct, 2)}%)."); failed_targets_cooldown[new_symbol] = time.time()
-                            except Exception: pass
+                                        if spread_pct <= 1.5: # کمی بازتر کردیم
+                                            spread_ok = True
+                                        else: 
+                                            add_log(f"🛑 Spread Reject: {new_symbol} ({round(spread_pct, 2)}%).")
+                                            failed_targets_cooldown[new_symbol] = time.time()
+                                    else:
+                                        add_log(f"🛑 Orderbook Empty: {new_symbol}")
+                                        failed_targets_cooldown[new_symbol] = time.time()
+                                else:
+                                    add_log(f"🛑 Orderbook API Error: {new_symbol} ({ob_res.status_code})")
+                                    failed_targets_cooldown[new_symbol] = time.time()
+                            except Exception as e:
+                                add_log(f"🛑 Orderbook Connection Error: {str(e)}")
+                                failed_targets_cooldown[new_symbol] = time.time()
                             
                             if spread_ok:
                                 balance = get_allocated_balance("EMA") 
@@ -567,13 +577,23 @@ def bot_logic_loop():
                                 if atr:
                                     sl_price = current_price - (atr * 3.0) 
                                     size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
-                                    if (size * current_price) < 10.5: size = round(10.5 / current_price, 4)
+                                    
+                                    # 🆕 افزایش حداقل حجم به 20 دلار
+                                    if (size * current_price) < 20.0: 
+                                        size = round(20.0 / current_price, 4)
+                                    
+                                    add_log(f"💰 Bal: ${round(balance, 2)} | Size: {size} (${round(size * current_price, 2)})")
+                                    
                                     if size > 0 and execute_nobitex_order("buy", size, current_price):
                                         state.active_symbol = new_symbol
                                         state.in_position = True; state.position_type = "long"; state.entry_price = current_price; state.stop_loss = sl_price; state.take_profit = current_price + (atr * 4); state.position_size = size; state.daily_trades_count += 1; state.partial_tp_hit = False; db.session.commit()
                                         msg = f"ربات: LONG {new_symbol} باز شد! (Momentum Hunter)"; add_log(msg); send_bale_notification(msg)
                                     else:
-                                        failed_targets_cooldown[new_symbol] = time.time() # 🆕 ثبت خطا برای کول‌داون
+                                        failed_targets_cooldown[new_symbol] = time.time()
+                                        if size <= 0: add_log(f"❌ Reject: Size is 0. Check Balance.")
+                                else:
+                                    add_log(f"❌ Reject: ATR calculation failed.")
+                                    failed_targets_cooldown[new_symbol] = time.time()
                         time.sleep(5); continue
                     
                     # اولویت ۲: استراتژی‌های روندی
@@ -632,12 +652,14 @@ def bot_logic_loop():
                                 if signal == "long":
                                     sl_price = current_price - (atr * (3.0 if strategy == "dip_hunter" else 2.0)) 
                                     size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
+                                    if (size * current_price) < 20.0: size = round(20.0 / current_price, 4)
                                     if size > 0 and execute_nobitex_order("buy", size, current_price):
                                         state.in_position = True; state.position_type = "long"; state.entry_price = current_price; state.stop_loss = sl_price; state.take_profit = current_price + (atr * 4); state.position_size = size; state.daily_trades_count += 1; state.partial_tp_hit = False; db.session.commit()
                                         msg = f"ربات: LONG {current_symbol} باز شد!"; add_log(msg); send_bale_notification(msg)
                                 elif signal == "short":
                                     sl_price = current_price + (atr * 2.0) 
                                     size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
+                                    if (size * current_price) < 20.0: size = round(20.0 / current_price, 4)
                                     if size > 0 and execute_nobitex_order("sell", size, current_price):
                                         state.in_position = True; state.position_type = "short"; state.entry_price = current_price; state.stop_loss = sl_price; state.take_profit = current_price - (atr * 3); state.position_size = size; state.daily_trades_count += 1; state.partial_tp_hit = False; db.session.commit()
                                         msg = f"ربات: SHORT {current_symbol} باز شد!"; add_log(msg); send_bale_notification(msg)
