@@ -254,7 +254,7 @@ def get_ohlc_data(symbol, resolution=60, limit=50):
         except Exception: pass
     return None
 
-# 🆕 تابع دریافت ارزهای پرنوسان نوبیتکس (Top Movers)
+# 🆕 تابع اصلاح شده دریافت ارزهای پرنوسان نوبیتکس
 def get_nobitex_movers():
     try:
         url = "https://apiv2.nobitex.ir/market/stats"
@@ -267,23 +267,25 @@ def get_nobitex_movers():
                 try:
                     latest = float(info.get('latest', 0))
                     day_change = float(info.get('dayChange', 0))
-                    volume = float(info.get('volumeSrc', 0)) 
                     
-                    # فیلتر: فقط ارزهایی که حجم معاملات بالایی دارند (حداقل ۵۰ میلیون تومان)
-                    if latest > 0 and volume > 50000000:
+                    # 🆕 اصلاح باگ: استفاده از volumeDst (حجم به تتر) به جای volumeSrc
+                    volume_usdt = float(info.get('volumeDst', 0)) 
+                    
+                    # فیلتر: فقط ارزهایی که حجم معاملات تتری بالای 50,000 دارند
+                    if latest > 0 and volume_usdt > 50000:
                         usdt_pairs.append({
                             "symbol": sym.replace("-usdt", "").upper(),
                             "price": latest,
                             "change": day_change,
-                            "volume": volume
+                            "volume": volume_usdt # حالا حجم به تتر است
                         })
                 except Exception:
                     continue
                     
         usdt_pairs.sort(key=lambda x: x['change'], reverse=True)
         
-        gainers = usdt_pairs[:3] 
-        losers = usdt_pairs[-3:] 
+        gainers = usdt_pairs[:5] # ۵ ارز با بیشترین رشد
+        losers = usdt_pairs[-5:] # ۵ ارز با بیشترین افت
         losers.reverse() 
         
         return {"gainers": gainers, "losers": losers}
