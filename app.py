@@ -76,6 +76,8 @@ class BotState(db.Model):
     daily_trades_count = db.Column(db.Integer, default=0) 
     last_reset_date = db.Column(db.String(20), default="") 
     logs = db.Column(db.Text, default="[System] Database initialized.")
+    # 🆕 ستون جدید برای خروج پله‌ای
+    partial_tp_hit = db.Column(db.Boolean, default=False)
 
 class TradeHistory(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -133,6 +135,7 @@ def sync_with_exchange():
                 state.stop_loss = 0.0
                 state.take_profit = 0.0
                 state.position_size = 0.0
+                state.partial_tp_hit = False
                 db.session.commit()
     except Exception as e:
         print(f"Sync Error: {e}")
@@ -514,7 +517,7 @@ def get_arbitrage_data():
         return []
     except Exception as e: return []
 
-# ================= ربات EMA (با شکارچی بازار حرفه‌ای) =================
+# ================= ربات EMA (با شکارچی بازار حرفه‌ای و خروج هوشمند) =================
 def bot_logic_loop():
     global movers_cache, last_movers_time
     last_squeeze_log_time = 0; last_adx_log_time = 0     
@@ -539,7 +542,7 @@ def bot_logic_loop():
             
             if state and state.is_active:
                 try:
-                    # 🆕 استراتژی شکارچی بازار (Movers Hunter) با لاگ‌های شفاف
+                    # 🆕 استراتژی شکارچی بازار (Movers Hunter)
                     if state.active_strategy == "movers_hunter":
                         if time.time() - last_movers_time > 300:
                             movers_cache = get_nobitex_movers()
@@ -579,7 +582,7 @@ def bot_logic_loop():
                             except Exception:
                                 return None
 
-                        # ۱. بررسی ارزهای در حال رشد (Momentum Rider)
+                        # ۱. بررسی ارزهای در حال رشد
                         for gainer in movers_cache.get("gainers", []):
                             sym = f"{gainer['symbol']}USDT"
                             analysis = analyze_target(sym)
@@ -590,7 +593,7 @@ def bot_logic_loop():
                                 add_log(f"🚀 Momentum Rider: {sym} in pullback (RSI: {round(analysis['rsi'],2)}).")
                                 break
                         
-                        # ۲. بررسی ارزهای ریزش‌کرده (Dip Hunter Pro)
+                        # ۲. بررسی ارزهای ریزش‌کرده
                         if not best_target and movers_cache.get("losers"):
                             for loser in movers_cache["losers"]:
                                 sym = f"{loser['symbol']}USDT"
@@ -612,7 +615,7 @@ def bot_logic_loop():
                             # فیلتر اسپرد
                             spread_ok = False
                             try:
-                                ob_url = f"https://apiv2.nobitex.ir/v2/orderbook/{new_symbol.replace('USDT', '-usdt').lower()}"
+                                ob_url = f"https://apiv2.nobitex.ir/v2/orderbook/{new_symbol.upper()}"
                                 ob_res = requests.get(ob_url, timeout=5)
                                 if ob_res.status_code == 200:
                                     ob_data = ob_res.json()
@@ -641,7 +644,7 @@ def bot_logic_loop():
                                     order_value_usdt = size * current_price
                                     add_log(f"💰 Bal: ${round(balance, 2)} | Size: {size} {new_symbol.replace('USDT','')} (${round(order_value_usdt, 2)})")
                                     
-                                    # 🆕 تنظیم حداقل حجم سفارش
+                                    # تنظیم حداقل حجم سفارش
                                     min_order_value = 10.5
                                     if order_value_usdt < min_order_value:
                                         required_size = round(min_order_value / current_price, 4)
@@ -651,7 +654,8 @@ def bot_logic_loop():
                                     if size > 0:
                                         if execute_nobitex_order("buy", size, current_price):
                                             state.in_position = True; state.position_type = "long"; state.entry_price = current_price; state.stop_loss = sl_price
-                                            state.take_profit = current_price + (atr * 4); state.position_size = size; state.daily_trades_count += 1; db.session.commit()
+                                            state.take_profit = current_price + (atr * 4); state.position_size = size; state.daily_trades_count += 1; state.partial_tp_hit = False # ریست
+                                            db.session.commit()
                                             msg = f"ربات: LONG {new_symbol} باز شد! (Momentum Hunter)"; add_log(msg); send_bale_notification(msg)
                                     else:
                                         add_log(f"❌ Reject: Calculated size is 0.")
@@ -726,52 +730,98 @@ def bot_logic_loop():
                                     size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
                                     if size > 0 and execute_nobitex_order("buy", size, current_price):
                                         state.in_position = True; state.position_type = "long"; state.entry_price = current_price; state.stop_loss = sl_price
-                                        state.take_profit = current_price + (atr * 4); state.position_size = size; state.daily_trades_count += 1; db.session.commit()
+                                        state.take_profit = current_price + (atr * 4); state.position_size = size; state.daily_trades_count += 1; state.partial_tp_hit = False # ریست
+                                        db.session.commit()
                                         msg = f"ربات: LONG {current_symbol} باز شد! (استراتژی: {strategy.upper()})"; add_log(msg); send_bale_notification(msg)
                                 elif signal == "short":
                                     sl_price = current_price + (atr * 2.0) 
                                     size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
                                     if size > 0 and execute_nobitex_order("sell", size, current_price):
                                         state.in_position = True; state.position_type = "short"; state.entry_price = current_price; state.stop_loss = sl_price
-                                        state.take_profit = current_price - (atr * 3); state.position_size = size; state.daily_trades_count += 1; db.session.commit()
+                                        state.take_profit = current_price - (atr * 3); state.position_size = size; state.daily_trades_count += 1; state.partial_tp_hit = False # ریست
+                                        db.session.commit()
                                         msg = f"ربات: SHORT {current_symbol} باز شد! (استراتژی: {strategy.upper()})"; add_log(msg); send_bale_notification(msg)
                             else: add_log("Analyzing " + current_symbol + "... Waiting for signal.")
 
                         elif state.in_position:
                             atr = calculate_atr(ohlc['high'], ohlc['low'], close_prices, 14)
+                            
+                            # 🆕 فیلتر خروج اضطراری کلان: اگر بیت‌کوین در ۱۵ دقیقه اخیر بیش از ۲ درصد ریزش کرده باشد
+                            try:
+                                btc_ohlc = get_ohlc_data(symbol="BTCUSDT", resolution=15, limit=3)
+                                if btc_ohlc and len(btc_ohlc['close']) >= 3:
+                                    btc_drop_pct = ((btc_ohlc['close'][-1] - btc_ohlc['close'][-2]) / btc_ohlc['close'][-2]) * 100
+                                    if btc_drop_pct < -2.0 and state.position_type == "long":
+                                        add_log(f"🚨 MACRO EXIT: BTC dropped {round(btc_drop_pct, 2)}% in 15m. Closing LONG to prevent loss.")
+                                        if execute_nobitex_order("sell", state.position_size, current_price):
+                                            state.in_position = False; state.partial_tp_hit = False; db.session.commit()
+                                            send_bale_notification(f"🚨 ربات: خروج اضطراری از {current_symbol} به دلیل ریزش بیت‌کوین.")
+                                        continue
+                            except Exception as e:
+                                pass
+
                             if state.position_type == "long":
-                                if current_price >= state.take_profit:
-                                    if state.stop_loss < state.take_profit * 0.99: 
-                                        state.stop_loss = state.take_profit * 0.99; state.take_profit = current_price + (atr * 2.0); db.session.commit(); add_log("🚀 Trailing TP Activated!")
-                                elif current_price > state.entry_price * 1.015 and state.stop_loss < state.entry_price:
-                                    state.stop_loss = state.entry_price; db.session.commit(); add_log("Trailing Stop: Breakeven (Long)")
+                                # 🆕 خروج پله‌ای (Partial Take Profit) در 50% اول
+                                if current_price >= state.take_profit and not state.partial_tp_hit:
+                                    half_size = math.floor((state.position_size / 2) * 1e6) / 1e6
+                                    add_log(f"💰 PARTIAL TP: Selling 50% ({half_size}) of {current_symbol} at ${current_price}.")
+                                    if execute_nobitex_order("sell", half_size, current_price):
+                                        state.position_size -= half_size
+                                        state.stop_loss = state.entry_price # حد ضرر را روی نقطه ورود قفل کن
+                                        state.take_profit = current_price + (atr * 4) # هدف بعدی را بالاتر ببر
+                                        state.partial_tp_hit = True 
+                                        db.session.commit()
+                                        send_bale_notification(f"💰 ربات: ۵۰٪ از {current_symbol} با سود فروخته شد. بقیه با حد ضرر متحرک ادامه می‌دهد.")
+
+                                # 🆕 حد ضرر متحرک بر اساس ATR
+                                elif current_price > state.entry_price + (atr * 1.5) and state.stop_loss < state.entry_price:
+                                    state.stop_loss = state.entry_price
+                                    db.session.commit()
+                                    add_log("Trailing Stop: SL moved to Breakeven (Long) based on ATR.")
                                 elif atr:
                                     new_sl = current_price - (atr * 2.0) 
-                                    if new_sl > state.stop_loss and current_price > state.entry_price: state.stop_loss = new_sl; db.session.commit()
+                                    if new_sl > state.stop_loss and current_price > state.entry_price:
+                                        state.stop_loss = new_sl
+                                        db.session.commit()
+                                        add_log("Trailing Stop updated (Long) based on ATR.")
                             elif state.position_type == "short":
-                                if current_price <= state.take_profit:
-                                    if state.stop_loss > state.take_profit * 1.01: 
-                                        state.stop_loss = state.take_profit * 1.01; state.take_profit = current_price - (atr * 2.0); db.session.commit(); add_log("🚀 Trailing TP Activated!")
-                                elif current_price < state.entry_price * 0.985 and state.stop_loss > state.entry_price:
-                                    state.stop_loss = state.entry_price; db.session.commit(); add_log("Trailing Stop: Breakeven (Short)")
+                                # 🆕 خروج پله‌ای برای شورت
+                                if current_price <= state.take_profit and not state.partial_tp_hit:
+                                    half_size = math.floor((state.position_size / 2) * 1e6) / 1e6
+                                    add_log(f"💰 PARTIAL TP: Buying back 50% ({half_size}) of {current_symbol} at ${current_price}.")
+                                    if execute_nobitex_order("buy", half_size, current_price):
+                                        state.position_size -= half_size
+                                        state.stop_loss = state.entry_price
+                                        state.take_profit = current_price - (atr * 4)
+                                        state.partial_tp_hit = True
+                                        db.session.commit()
+                                        send_bale_notification(f"💰 ربات: ۵۰٪ از شورت {current_symbol} با سود بسته شد.")
+                                
+                                elif current_price < state.entry_price - (atr * 1.5) and state.stop_loss > state.entry_price:
+                                    state.stop_loss = state.entry_price
+                                    db.session.commit()
+                                    add_log("Trailing Stop: SL moved to Breakeven (Short) based on ATR.")
                                 elif atr:
                                     new_sl = current_price + (atr * 2.0) 
-                                    if new_sl < state.stop_loss and current_price < state.entry_price: state.stop_loss = new_sl; db.session.commit()
+                                    if new_sl < state.stop_loss and current_price < state.entry_price:
+                                        state.stop_loss = new_sl
+                                        db.session.commit()
+                                        add_log("Trailing Stop updated (Short) based on ATR.")
 
-                            if (state.position_type == "long" and current_price <= state.stop_loss) or (state.position_type == "short" and current_price >= state.stop_loss):
+                            # بررسی فعال شدن حد ضرر
+                            if (state.position_type == "long" and current_price <= state.stop_loss) or \
+                               (state.position_type == "short" and current_price >= state.stop_loss):
                                 if execute_nobitex_order("sell" if state.position_type == "long" else "buy", state.position_size, current_price):
                                     raw_pnl = ((current_price - state.entry_price) / state.entry_price) * 100 if state.position_type == "long" else ((state.entry_price - current_price) / state.entry_price) * 100
                                     pnl = raw_pnl - FEE_PERCENT 
                                     db.session.add(TradeHistory(symbol=current_symbol, trade_type=state.position_type, entry_price=state.entry_price, exit_price=current_price, pnl_percent=pnl, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="EMA"))
-                                    state.in_position = False; state.daily_pnl_percent += pnl; state.consecutive_losses += 1; db.session.commit()
-                                    add_log("STOP LOSS HIT! PnL: " + str(round(pnl, 2)) + "%"); send_bale_notification(f"ربات: حد ضرر فعال شد. (PnL: {round(pnl, 2)}%)")
-                            elif (state.position_type == "long" and current_price >= state.take_profit) or (state.position_type == "short" and current_price <= state.take_profit):
-                                if execute_nobitex_order("sell" if state.position_type == "long" else "buy", state.position_size, current_price):
-                                    raw_pnl = ((current_price - state.entry_price) / state.entry_price) * 100 if state.position_type == "long" else ((state.entry_price - current_price) / state.entry_price) * 100
-                                    pnl = raw_pnl - FEE_PERCENT
-                                    db.session.add(TradeHistory(symbol=current_symbol, trade_type=state.position_type, entry_price=state.entry_price, exit_price=current_price, pnl_percent=pnl, date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), bot_name="EMA"))
-                                    state.in_position = False; state.daily_pnl_percent += pnl; state.consecutive_losses = 0; db.session.commit()
-                                    add_log("TAKE PROFIT HIT! PnL: " + str(round(pnl, 2)) + "%"); send_bale_notification(f"ربات: حد سود فعال شد. (PnL: {round(pnl, 2)}%)")
+                                    add_log("STOP LOSS HIT! PnL: " + str(round(pnl, 2)) + "%")
+                                    send_bale_notification(f"ربات: حد ضرر فعال شد. (PnL: {round(pnl, 2)}%)")
+                                    state.in_position = False
+                                    state.daily_pnl_percent += pnl 
+                                    state.consecutive_losses += 1
+                                    state.partial_tp_hit = False 
+                                    db.session.commit()
                 except Exception as e: add_log(f"Loop Error: {e}")
         time.sleep(5)
 
@@ -1014,7 +1064,7 @@ def close_position():
     if state.in_position:
         order_type = "sell" if state.position_type == "long" else "buy"
         if execute_nobitex_order(order_type, state.position_size, 0):
-            state.in_position = False; db.session.commit(); add_log("Panic Close Executed.")
+            state.in_position = False; state.partial_tp_hit = False; db.session.commit(); add_log("Panic Close Executed.")
             return jsonify({"status": "success", "message": "Position closed."})
         else: return jsonify({"status": "error", "message": "خطا در ارسال سفارش به صرافی."}), 500
     return jsonify({"status": "error", "message": "No open position."})
