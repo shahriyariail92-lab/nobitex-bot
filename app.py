@@ -271,7 +271,7 @@ def safe_get_request(url, headers=None, retries=3):
         except Exception: time.sleep(2)
     return None
 
-# 🆕 اصلاح تابع خواندن موجودی (فقط موجودی آزاد اسپات)
+# 🆕 اصلاح نهایی: خواندن دقیق موجودی اسپات (Spot)
 def get_account_balance():
     if TEST_MODE or not NOBITEX_API_TOKEN: return 1000.0
     url = "https://apiv2.nobitex.ir/users/wallets/list"
@@ -283,7 +283,8 @@ def get_account_balance():
             if data.get('status') == 'ok':
                 wallets_list = data.get('wallets', [])
                 for wallet in wallets_list:
-                    if str(wallet.get('currency', '')).lower() == 'usdt':
+                    # فقط کیف پول نوع اسپات و ارز USDT
+                    if str(wallet.get('currency', '')).lower() == 'usdt' and str(wallet.get('type', '')).lower() == 'spot':
                         return float(wallet.get('activeBalance', 0.0))
         else:
             print(f"Wallet API HTTP Error: {res.status_code} - {res.text}")
@@ -354,7 +355,6 @@ def check_orderbook_walls(symbol):
     except Exception as e: pass
     return "neutral"
 
-# 🆕 اصلاح تابع ثبت سفارش (تبدیل _ به -)
 def execute_nobitex_order(order_type, amount, price=0, is_margin=False):
     state = get_state()
     base_currency = state.active_symbol.replace("USDT", "").lower().replace("_", "-") 
@@ -884,7 +884,6 @@ def dashboard_stats():
     gross_loss = abs(db.session.query(func.sum(TradeHistory.pnl_percent)).filter(TradeHistory.pnl_percent < 0).scalar() or 0)
     return jsonify({"ema_active": state.is_active, "grid_active": grid_state.is_active, "arb_active": arb_state.is_active, "total_trades": total_trades, "win_rate": win_rate, "net_pnl": round(gross_profit - gross_loss, 2)})
 
-# 🆕 API جدید برای دریافت موجودی کیف پول
 @app.route('/wallet_balance', methods=['GET'])
 def wallet_balance():
     bal = get_account_balance()
