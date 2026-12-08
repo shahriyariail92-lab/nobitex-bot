@@ -36,7 +36,6 @@ MAX_CONSECUTIVE_LOSSES = 3
 MAX_DAILY_TRADES = 10
 ARB_STOP_LOSS_PERCENT = 10.0 
 
-# 🆕 افزایش سهم EMA به 50% برای پوشش حجم 20 دلاری
 EMA_ALLOCATION_PERCENT = 0.50  
 GRID_ALLOCATION_PERCENT = 0.20 
 ARB_ALLOCATION_PERCENT = 0.20  
@@ -272,24 +271,27 @@ def safe_get_request(url, headers=None, retries=3):
         except Exception: time.sleep(2)
     return None
 
-# 🆕 اصلاح تابع خواندن موجودی (حساسیت به حروف کوچک و بزرگ)
+# 🆕 اصلاح نهایی و قطعی تابع خواندن موجودی (ساختار دیکشنری نوبیتکس)
 def get_account_balance():
     if TEST_MODE or not NOBITEX_API_TOKEN: return 1000.0
     url = "https://apiv2.nobitex.ir/users/wallets/list"
-    headers = {"Authorization": f"Token {NOBITEX_API_TOKEN}"}
-    res = safe_get_request(url, headers=headers)
-    if res:
-        try:
+    headers = {"Authorization": f"Token {NOBITEX_API_TOKEN.strip()}"}
+    try:
+        res = requests.get(url, headers=headers, timeout=10)
+        if res.status_code == 200:
             data = res.json()
             if data.get('status') == 'ok':
-                for wallet in data['wallets']:
-                    # 🆕 بررسی دقیق تر برای پیدا کردن تتر
-                    if str(wallet.get('currency', '')).lower() == 'usdt':
-                        bal = float(wallet.get('balance', 0.0))
-                        if bal > 0:
-                            return bal
-        except Exception as e: 
-            print(f"Balance Parse Error: {e}")
+                wallets = data.get('wallets', {})
+                if 'usdt' in wallets:
+                    bal = float(wallets['usdt'].get('balance', 0.0))
+                    active_bal = float(wallets['usdt'].get('activeBalance', 0.0))
+                    return max(bal, active_bal)
+                else:
+                    print("USDT wallet not found in API response.")
+        else:
+            print(f"Wallet API HTTP Error: {res.status_code}")
+    except Exception as e:
+        print(f"Wallet API Exception: {e}")
     return 0.0
 
 def get_allocated_balance(bot_type):
@@ -563,7 +565,7 @@ def bot_logic_loop():
                                     ob_data = ob_res.json()
                                     if ob_data.get('bids') and ob_data.get('asks'):
                                         spread_pct = ((float(ob_data['asks'][0][0]) - float(ob_data['bids'][0][0])) / float(ob_data['bids'][0][0])) * 100
-                                        if spread_pct <= 1.5: # کمی بازتر کردیم
+                                        if spread_pct <= 1.5: 
                                             spread_ok = True
                                         else: 
                                             add_log(f"🛑 Spread Reject: {new_symbol} ({round(spread_pct, 2)}%).")
@@ -585,7 +587,6 @@ def bot_logic_loop():
                                     sl_price = current_price - (atr * 3.0) 
                                     size = math.floor(((balance * RISK_PER_TRADE_PERCENT) / abs(current_price - sl_price)) * 1e6) / 1e6 if abs(current_price - sl_price) > 0 else 0
                                     
-                                    # 🆕 افزایش حداقل حجم به 20 دلار (با در نظر گرفتن موجودی)
                                     if (size * current_price) < 20.0: 
                                         size = round(20.0 / current_price, 4)
                                     
