@@ -271,7 +271,7 @@ def safe_get_request(url, headers=None, retries=3):
         except Exception: time.sleep(2)
     return None
 
-# 🆕 اصلاح نهایی و قطعی تابع خواندن موجودی (ساختار دیکشنری نوبیتکس)
+# 🆕 اصلاح قطعی و نهایی تابع خواندن موجودی (با حلقه روی لیست کیف پول‌ها)
 def get_account_balance():
     if TEST_MODE or not NOBITEX_API_TOKEN: return 1000.0
     url = "https://apiv2.nobitex.ir/users/wallets/list"
@@ -281,15 +281,16 @@ def get_account_balance():
         if res.status_code == 200:
             data = res.json()
             if data.get('status') == 'ok':
-                wallets = data.get('wallets', {})
-                if 'usdt' in wallets:
-                    bal = float(wallets['usdt'].get('balance', 0.0))
-                    active_bal = float(wallets['usdt'].get('activeBalance', 0.0))
-                    return max(bal, active_bal)
-                else:
-                    print("USDT wallet not found in API response.")
+                # API نوبیتکس لیست برمی‌گرداند، نه دیکشنری
+                wallets_list = data.get('wallets', [])
+                for wallet in wallets_list:
+                    if str(wallet.get('currency', '')).lower() == 'usdt':
+                        bal = float(wallet.get('balance', 0.0))
+                        active_bal = float(wallet.get('activeBalance', 0.0))
+                        # بزرگترین عدد را برمی‌گردانیم تا مطمئن شویم موجودی آزاد را می‌گیریم
+                        return max(bal, active_bal)
         else:
-            print(f"Wallet API HTTP Error: {res.status_code}")
+            print(f"Wallet API HTTP Error: {res.status_code} - {res.text}")
     except Exception as e:
         print(f"Wallet API Exception: {e}")
     return 0.0
