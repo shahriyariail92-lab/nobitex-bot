@@ -271,9 +271,13 @@ def safe_get_request(url, headers=None, retries=3):
         except Exception: time.sleep(2)
     return None
 
-# 🆕 اصلاح نهایی: خواندن دقیق موجودی اسپات (Spot)
+# 🆕 اصلاح نهایی و قطعی: خواندن موجودی با شرط "عدم تعهدی بودن"
 def get_account_balance():
-    if TEST_MODE or not NOBITEX_API_TOKEN: return 1000.0
+    if TEST_MODE: return 1000.0
+    if not NOBITEX_API_TOKEN:
+        print("❌ توکن API نوبیتکس تنظیم نشده است.")
+        return 0.0
+        
     url = "https://apiv2.nobitex.ir/users/wallets/list"
     headers = {"Authorization": f"Token {NOBITEX_API_TOKEN.strip()}"}
     try:
@@ -283,9 +287,11 @@ def get_account_balance():
             if data.get('status') == 'ok':
                 wallets_list = data.get('wallets', [])
                 for wallet in wallets_list:
-                    # فقط کیف پول نوع اسپات و ارز USDT
-                    if str(wallet.get('currency', '')).lower() == 'usdt' and str(wallet.get('type', '')).lower() == 'spot':
-                        return float(wallet.get('activeBalance', 0.0))
+                    if str(wallet.get('currency', '')).lower() == 'usdt':
+                        wallet_type = str(wallet.get('type', '')).lower()
+                        # اگر نوع کیف پول margin (تعهدی) نبود، یعنی همان اسپات است
+                        if wallet_type != 'margin':
+                            return float(wallet.get('activeBalance', 0.0))
         else:
             print(f"Wallet API HTTP Error: {res.status_code} - {res.text}")
     except Exception as e:
