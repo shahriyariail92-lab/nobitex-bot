@@ -271,32 +271,46 @@ def safe_get_request(url, headers=None, retries=3):
         except Exception: time.sleep(2)
     return None
 
-# 🆕 اصلاح نهایی و قطعی: خواندن موجودی با شرط "عدم تعهدی بودن"
-def get_account_balance():
-    if TEST_MODE: return 1000.0
+# 🆕 تابع جدید: دریافت جزئیات کامل کیف پول (اسپات و تعهدی)
+def get_full_wallet_details():
+    if TEST_MODE: 
+        return {"spot_usdt": 51.48, "spot_irt": 15000000, "margin_usdt": 15.82, "margin_irt": 0}
     if not NOBITEX_API_TOKEN:
-        print("❌ توکن API نوبیتکس تنظیم نشده است.")
-        return 0.0
+        return {"spot_usdt": 0, "spot_irt": 0, "margin_usdt": 0, "margin_irt": 0}
         
     url = "https://apiv2.nobitex.ir/users/wallets/list"
     headers = {"Authorization": f"Token {NOBITEX_API_TOKEN.strip()}"}
+    details = {"spot_usdt": 0.0, "spot_irt": 0.0, "margin_usdt": 0.0, "margin_irt": 0.0}
+    
     try:
         res = requests.get(url, headers=headers, timeout=10)
         if res.status_code == 200:
             data = res.json()
             if data.get('status') == 'ok':
-                wallets_list = data.get('wallets', [])
-                for wallet in wallets_list:
-                    if str(wallet.get('currency', '')).lower() == 'usdt':
-                        wallet_type = str(wallet.get('type', '')).lower()
-                        # اگر نوع کیف پول margin (تعهدی) نبود، یعنی همان اسپات است
-                        if wallet_type != 'margin':
-                            return float(wallet.get('activeBalance', 0.0))
-        else:
-            print(f"Wallet API HTTP Error: {res.status_code} - {res.text}")
+                for wallet in data.get('wallets', []):
+                    curr = str(wallet.get('currency', '')).lower()
+                    w_type = str(wallet.get('type', '')).lower()
+                    active_bal = float(wallet.get('activeBalance', 0.0))
+                    
+                    if curr == 'usdt':
+                        if w_type == 'margin':
+                            details['margin_usdt'] = active_bal
+                        else:
+                            details['spot_usdt'] = active_bal
+                    elif curr in ['irt', 'rls', 'toman']:
+                        if w_type == 'margin':
+                            details['margin_irt'] = active_bal
+                        else:
+                            details['spot_irt'] = active_bal
     except Exception as e:
         print(f"Wallet API Exception: {e}")
-    return 0.0
+        
+    return details
+
+# اصلاح تابع موجودی ربات برای استفاده از تابع جدید
+def get_account_balance():
+    details = get_full_wallet_details()
+    return details['spot_usdt']
 
 def get_allocated_balance(bot_type):
     total_bal = get_account_balance()
@@ -890,10 +904,10 @@ def dashboard_stats():
     gross_loss = abs(db.session.query(func.sum(TradeHistory.pnl_percent)).filter(TradeHistory.pnl_percent < 0).scalar() or 0)
     return jsonify({"ema_active": state.is_active, "grid_active": grid_state.is_active, "arb_active": arb_state.is_active, "total_trades": total_trades, "win_rate": win_rate, "net_pnl": round(gross_profit - gross_loss, 2)})
 
-@app.route('/wallet_balance', methods=['GET'])
-def wallet_balance():
-    bal = get_account_balance()
-    return jsonify({"usdt_balance": bal})
+# 🆕 API جدید برای دریافت جزئیات کیف پول
+@app.route('/wallet_details', methods=['GET'])
+def wallet_details_api():
+    return jsonify(get_full_wallet_details())
 
 @app.route('/global_stop', methods=['POST'])
 def global_stop():
