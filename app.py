@@ -144,120 +144,16 @@ def get_nobitex_headers(method, path, body_str=""):
         "Nobitex-Signature": sig,
         "Nobitex-Timestamp": ts,
         "Content-Type": "application/json",
-        "User-Agent": "TraderBot/Pro-5.0.0"
+        "User-Agent": "TraderBot/Pro-6.0.0"
     }
-
-# ================= کیف پول =================
-wallet_cache = {"spot": {"usdt": 0.0, "irt": 0.0, "assets": []},
-                "margin": {"usdt": 0.0, "irt": 0.0, "assets": []},
-                "last_update": 0.0}
-wallet_lock = threading.Lock()
-
-def fetch_wallets(wallet_type="spot"):
-    if TEST_MODE:
-        if wallet_type == "spot":
-            return [{"currency":"usdt","balance":"1000","activeBalance":"1000"},
-                    {"currency":"doge","balance":"500","activeBalance":"500"}]
-        return []
-    if not NOBITEX_API_KEY or not NOBITEX_SECRET_KEY:
-        return []
-    path = "/users/wallets/list"
-    body = json.dumps({"type": wallet_type} if wallet_type else {}, separators=(',', ':'))
-    headers = get_nobitex_headers("POST", path, body)
-    if not headers: return []
-    try:
-        res = requests.post(f"https://apiv2.nobitex.ir{path}", headers=headers, data=body, timeout=8)
-        if res.status_code == 200 and res.json().get('status') == 'ok':
-            return res.json().get('wallets', [])
-        print(f"Wallet {wallet_type} HTTP {res.status_code}: {res.text[:200]}", flush=True)
-    except Exception as e:
-        print(f"Wallet {wallet_type} err: {e}", flush=True)
-    return []
-
-def parse_balances(wallets):
-    usdt = irt = 0.0
-    for w in wallets:
-        curr = str(w.get('currency', '')).strip().lower()
-        active = float(w.get('activeBalance') or 0.0)
-        total = float(w.get('balance') or 0.0)
-        bal = active if active > 0 else total
-        if curr == 'usdt': usdt += bal
-        elif curr in ('rls', 'irt'): irt += bal
-    return round(usdt, 4), round(irt, 2)
-
-def extract_assets(wallets):
-    assets = []
-    for w in wallets:
-        curr = str(w.get('currency', '')).strip().lower()
-        if curr in ('usdt', 'rls', 'irt'): continue
-        active = float(w.get('activeBalance') or 0.0)
-        total = float(w.get('balance') or 0.0)
-        bal = active if active > 0 else total
-        if bal > DUST:
-            assets.append({"currency": curr.upper(), "balance": round(bal, 8)})
-    assets.sort(key=lambda x: x['balance'], reverse=True)
-    return assets
-
-def get_wallet_summary(force_update=False):
-    global wallet_cache
-    with wallet_lock:
-        now = time.time()
-        if not force_update and (now - wallet_cache["last_update"] < 25):
-            return {
-                "spot": {"usdt": wallet_cache["spot"]["usdt"], "irt": wallet_cache["spot"]["irt"],
-                         "assets": [dict(a) for a in wallet_cache["spot"]["assets"]]},
-                "margin": {"usdt": wallet_cache["margin"]["usdt"], "irt": wallet_cache["margin"]["irt"],
-                           "assets": [dict(a) for a in wallet_cache["margin"]["assets"]]}
-            }
-        spot_w = fetch_wallets("spot")
-        s_usdt, s_irt = parse_balances(spot_w)
-        s_assets = extract_assets(spot_w)
-
-        margin_w = fetch_wallets("margin")
-        m_usdt, m_irt = parse_balances(margin_w)
-        m_assets = extract_assets(margin_w)
-
-        if m_usdt == 0 and m_irt == 0:
-            all_w = fetch_wallets("")
-            if any(str(w.get('type', '')).lower() == 'margin' for w in all_w):
-                mw = [w for w in all_w if str(w.get('type', '')).lower() == 'margin']
-                m_usdt, m_irt = parse_balances(mw)
-                m_assets = extract_assets(mw)
-
-        wallet_cache["spot"] = {"usdt": s_usdt, "irt": round(s_irt / 10, 0), "assets": s_assets}
-        wallet_cache["margin"] = {"usdt": m_usdt, "irt": round(m_irt / 10, 0), "assets": m_assets}
-        wallet_cache["last_update"] = now
-        print(f"✅ WALLET CACHE | Spot USDT={s_usdt}, IRT={round(s_irt/10)}, Assets={len(s_assets)} | Margin USDT={m_usdt}", flush=True)
-        return {
-            "spot": {"usdt": s_usdt, "irt": round(s_irt / 10, 0), "assets": [dict(a) for a in s_assets]},
-            "margin": {"usdt": m_usdt, "irt": round(m_irt / 10, 0), "assets": [dict(a) for a in m_assets]}
-        }
-
-def get_account_balance(force_update=False):
-    return float(get_wallet_summary(force_update)["spot"]["usdt"])
-
-def get_allocated_balance(bot_type):
-    total = get_account_balance(False)
-    if bot_type == "EMA": return total * EMA_ALLOCATION_PERCENT
-    if bot_type == "GRID": return total * GRID_ALLOCATION_PERCENT
-    if bot_type == "ARB": return total * ARB_ALLOCATION_PERCENT
-    return 0.0
-
-def get_currency_balance(currency, wallet_type="spot"):
-    wallets = fetch_wallets(wallet_type)
-    total = 0.0
-    cur = currency.strip().lower()
-    for w in wallets:
-        if str(w.get('currency', '')).strip().lower() == cur:
-            active = float(w.get('activeBalance') or 0.0)
-            bal = float(w.get('balance') or 0.0)
-            total += active if active > 0 else bal
-    return round(total, 8)
 
 # ================= توابع کمکی =================
 def normalize_symbol(sym):
     s = str(sym).upper().replace("/", "").replace("-", "")
     return s if s.endswith("USDT") else s + "USDT"
+
+def base_currency_of(symbol):
+    return normalize_symbol(symbol).replace("USDT", "").lower()
 
 def add_log(msg):
     try:
@@ -292,13 +188,178 @@ def send_bale(msg):
                       json={"chat_id": BALE_CHAT_ID, "text": msg}, timeout=8)
     except Exception: pass
 
-# ================= قیمت و سفارش =================
+# ================= مدیریت سفارشات باز و کیف پول =================
+def get_open_orders():
+    if TEST_MODE or not NOBITEX_API_KEY: return []
+    path = "/market/orders/list"
+    body = json.dumps({"status": "open"}, separators=(',', ':'))
+    headers = get_nobitex_headers("POST", path, body)
+    if not headers: return []
+    try:
+        res = requests.post(f"https://apiv2.nobitex.ir{path}", headers=headers, data=body, timeout=8)
+        if res.status_code == 200 and res.json().get('status') == 'ok':
+            return res.json().get('orders', [])
+    except Exception as e:
+        print(f"Open orders fetch err: {e}", flush=True)
+    return []
+
+def cancel_order_by_id(order_id):
+    if TEST_MODE or not order_id: return False
+    for path, payload in [
+        ("/market/orders/update-status", {"order_id": order_id, "status": "canceled"}),
+        ("/market/orders/cancel-batch", {"order_ids": [order_id]})
+    ]:
+        body = json.dumps(payload, separators=(',', ':'))
+        headers = get_nobitex_headers("POST", path, body)
+        if not headers: continue
+        try:
+            res = requests.post(f"https://apiv2.nobitex.ir{path}", headers=headers, data=body, timeout=8)
+            if res.status_code == 200 and res.json().get('status') == 'ok':
+                print(f"✅ Open order {order_id} canceled via {path}", flush=True)
+                return True
+        except Exception:
+            continue
+    return False
+
+def cancel_open_orders(symbol=None, cancel_all=False):
+    orders = get_open_orders()
+    if not orders: return 0
+    canceled = 0
+    target_base = base_currency_of(symbol) if symbol else None
+    for o in orders:
+        o_src = str(o.get('srcCurrency', '')).lower()
+        o_dst = str(o.get('dstCurrency', '')).lower()
+        o_sym = f"{o_src}usdt" if o_dst == 'usdt' else f"{o_dst}usdt"
+        if cancel_all or (target_base and (o_src == target_base or o_dst == target_base)):
+            if cancel_order_by_id(o.get('id')):
+                canceled += 1
+    if canceled > 0:
+        time.sleep(0.5)
+        get_wallet_summary(force_update=True)
+    return canceled
+
+wallet_cache = {"spot": {"usdt": 0.0, "irt": 0.0, "assets": [], "blocked_usdt": 0.0},
+                "margin": {"usdt": 0.0, "irt": 0.0, "assets": []},
+                "last_update": 0.0}
+wallet_lock = threading.Lock()
+
+def fetch_wallets(wallet_type="spot"):
+    if TEST_MODE:
+        if wallet_type == "spot":
+            return [{"currency":"usdt","balance":"1000","activeBalance":"1000"},
+                    {"currency":"doge","balance":"500","activeBalance":"500"}]
+        return []
+    if not NOBITEX_API_KEY or not NOBITEX_SECRET_KEY:
+        return []
+    path = "/users/wallets/list"
+    body = json.dumps({"type": wallet_type} if wallet_type else {}, separators=(',', ':'))
+    headers = get_nobitex_headers("POST", path, body)
+    if not headers: return []
+    try:
+        res = requests.post(f"https://apiv2.nobitex.ir{path}", headers=headers, data=body, timeout=8)
+        if res.status_code == 200 and res.json().get('status') == 'ok':
+            return res.json().get('wallets', [])
+        print(f"Wallet {wallet_type} HTTP {res.status_code}: {res.text[:200]}", flush=True)
+    except Exception as e:
+        print(f"Wallet {wallet_type} err: {e}", flush=True)
+    return []
+
+def parse_balances(wallets):
+    usdt_active = usdt_total = irt = blocked_usdt = 0.0
+    for w in wallets:
+        curr = str(w.get('currency', '')).strip().lower()
+        active = float(w.get('activeBalance') or 0.0)
+        total = float(w.get('balance') or 0.0)
+        blocked = max(0.0, total - active)
+        if curr == 'usdt':
+            usdt_active += active
+            usdt_total += total if total > 0 else active
+            blocked_usdt += blocked
+        elif curr in ('rls', 'irt'):
+            irt += active if active > 0 else total
+    return round(usdt_active, 4), round(usdt_total, 4), round(irt, 2), round(blocked_usdt, 4)
+
+def extract_assets(wallets):
+    assets = []
+    for w in wallets:
+        curr = str(w.get('currency', '')).strip().lower()
+        if curr in ('usdt', 'rls', 'irt'): continue
+        active = float(w.get('activeBalance') or 0.0)
+        total = float(w.get('balance') or 0.0)
+        bal = active if active > 0 else total
+        if bal > DUST:
+            assets.append({"currency": curr.upper(), "balance": round(bal, 8)})
+    assets.sort(key=lambda x: x['balance'], reverse=True)
+    return assets
+
+def get_wallet_summary(force_update=False):
+    global wallet_cache
+    with wallet_lock:
+        now = time.time()
+        if not force_update and (now - wallet_cache["last_update"] < 20):
+            return {
+                "spot": {"usdt": wallet_cache["spot"]["usdt"], "irt": wallet_cache["spot"]["irt"],
+                         "blocked_usdt": wallet_cache["spot"].get("blocked_usdt", 0.0),
+                         "assets": [dict(a) for a in wallet_cache["spot"]["assets"]]},
+                "margin": {"usdt": wallet_cache["margin"]["usdt"], "irt": wallet_cache["margin"]["irt"],
+                           "assets": [dict(a) for a in wallet_cache["margin"]["assets"]]}
+            }
+        spot_w = fetch_wallets("spot")
+        s_active, s_total, s_irt, s_blocked = parse_balances(spot_w)
+        s_assets = extract_assets(spot_w)
+
+        margin_w = fetch_wallets("margin")
+        m_active, m_total, m_irt, _ = parse_balances(margin_w)
+        m_assets = extract_assets(margin_w)
+
+        if m_total == 0 and m_irt == 0:
+            all_w = fetch_wallets("")
+            if any(str(w.get('type', '')).lower() == 'margin' for w in all_w):
+                mw = [w for w in all_w if str(w.get('type', '')).lower() == 'margin']
+                m_active, m_total, m_irt, _ = parse_balances(mw)
+                m_assets = extract_assets(mw)
+
+        wallet_cache["spot"] = {"usdt": s_active, "total_usdt": s_total,
+                                "blocked_usdt": s_blocked, "irt": round(s_irt / 10, 0), "assets": s_assets}
+        wallet_cache["margin"] = {"usdt": m_active, "total_usdt": m_total,
+                                  "irt": round(m_irt / 10, 0), "assets": m_assets}
+        wallet_cache["last_update"] = now
+        print(f"✅ WALLET | Spot Active USDT={s_active} (Total={s_total}, Blocked={s_blocked}), IRT={round(s_irt/10)}, Assets={len(s_assets)} | Margin USDT={m_active}", flush=True)
+        return {
+            "spot": {"usdt": s_active, "irt": round(s_irt / 10, 0), "blocked_usdt": s_blocked,
+                     "assets": [dict(a) for a in s_assets]},
+            "margin": {"usdt": m_active, "irt": round(m_irt / 10, 0), "assets": [dict(a) for a in m_assets]}
+        }
+
+def get_account_balance(force_update=False):
+    return float(get_wallet_summary(force_update)["spot"]["usdt"])
+
+def get_allocated_balance(bot_type):
+    total = get_account_balance(False)
+    if bot_type == "EMA": return total * EMA_ALLOCATION_PERCENT
+    if bot_type == "GRID": return total * GRID_ALLOCATION_PERCENT
+    if bot_type == "ARB": return total * ARB_ALLOCATION_PERCENT
+    return 0.0
+
+def get_currency_balance(currency, wallet_type="spot"):
+    wallets = fetch_wallets(wallet_type)
+    total = 0.0
+    cur = currency.strip().lower()
+    for w in wallets:
+        if str(w.get('currency', '')).strip().lower() == cur:
+            active = float(w.get('activeBalance') or 0.0)
+            bal = float(w.get('balance') or 0.0)
+            total += active if active > 0 else bal
+    return round(total, 8)
+
+# ================= قیمت و اجرای سفارش امن =================
 live_prices = {}
 
 def get_current_price(symbol):
-    if symbol in live_prices and live_prices[symbol] > 0:
-        return live_prices[symbol]
-    ohlc = get_ohlc_data(symbol, 5, 2)
+    norm = normalize_symbol(symbol)
+    if norm in live_prices and live_prices[norm] > 0:
+        return live_prices[norm]
+    ohlc = get_ohlc_data(norm, 5, 2)
     if ohlc and ohlc['close']:
         return ohlc['close'][-1]
     return 0.0
@@ -306,10 +367,17 @@ def get_current_price(symbol):
 def execute_nobitex_order(order_type, amount, price=0, is_margin=False, symbol_override=None, is_close=False):
     state = get_state()
     symbol = normalize_symbol(symbol_override or state.active_symbol)
-    base_currency = symbol.replace("USDT", "").lower()
+    base_currency = base_currency_of(symbol)
     amount = float(amount)
     if amount <= 0:
         return {"success": False, "filled": 0.0, "reason": "amount<=0"}
+
+    # ۱. لغو سفارشات باز قبلی برای آزادسازی USDT/SOL قفل‌شده
+    if not is_margin:
+        canceled = cancel_open_orders(symbol=symbol)
+        if canceled > 0:
+            add_log(f"🧹 {canceled} سفارش باز قدیمی برای {symbol} لغو شد.")
+
     if price <= 0:
         price = get_current_price(symbol)
     if price <= 0:
@@ -321,11 +389,14 @@ def execute_nobitex_order(order_type, amount, price=0, is_margin=False, symbol_o
         before_base = get_currency_balance(base_currency, "spot")
         if order_type == "buy":
             usdt_bal = get_currency_balance("usdt", "spot")
-            max_cost = usdt_bal * 0.99
+            max_cost = usdt_bal * 0.98
+            if max_cost < MIN_TRADE_USDT:
+                add_log(f"⚠️ خرید رد شد: موجودی USDT آزاد کافی نیست (${round(usdt_bal,2)}).")
+                return {"success": False, "filled": 0.0, "reason": "insufficient_usdt"}
             if amount * price > max_cost:
                 amount = math.floor((max_cost / price) * 1e6) / 1e6
-            if not is_close and amount * price < MIN_TRADE_USDT:
-                add_log(f"⚠️ خرید رد شد: ارزش سفارش کمتر از ${MIN_TRADE_USDT} (موجودی USDT: ${round(usdt_bal,2)})")
+            if amount * price < MIN_TRADE_USDT:
+                add_log(f"⚠️ خرید رد شد: ارزش سفارش کمتر از ${MIN_TRADE_USDT} (موجودی آزاد USDT: ${round(usdt_bal,2)}).")
                 return {"success": False, "filled": 0.0, "reason": "min_notional"}
         else:
             if amount > before_base:
@@ -346,52 +417,71 @@ def execute_nobitex_order(order_type, amount, price=0, is_margin=False, symbol_o
         return {"success": False, "filled": 0.0, "reason": "no_api_key"}
 
     path = "/margin/orders/add" if is_margin else "/market/orders/add"
-    base_payload = {"type": order_type, "srcCurrency": base_currency, "dstCurrency": "usdt",
-                    "amount": str(round(amount, 8))}
-    attempts = []
-    if price > 0:
-        attempts.append({"execution": "market"})
-        if order_type == "buy":
-            attempts.append({"execution": "limit", "price": str(round(price * 1.003, 8))})
-        else:
-            attempts.append({"execution": "limit", "price": str(round(price * 0.997, 8))})
+    payload = {
+        "type": order_type,
+        "srcCurrency": base_currency,
+        "dstCurrency": "usdt",
+        "amount": str(round(amount, 8))
+    }
+
+    # سفارش Limit تهاجمی تضمین‌کننده پر شدن فوری (Taker)
+    if order_type == "buy":
+        aggressive_price = round(price * 1.005, 8)
     else:
-        attempts.append({"execution": "market"})
+        aggressive_price = round(price * 0.995, 8)
+    payload["price"] = str(aggressive_price)
+    payload["execution"] = "limit"
+
+    body = json.dumps(payload, separators=(',', ':'))
+    headers = get_nobitex_headers("POST", path, body)
+    if not headers:
+        return {"success": False, "filled": 0.0, "reason": "sign_fail"}
 
     order_id = None
-    for att in attempts:
-        payload = dict(base_payload); payload.update(att)
-        body = json.dumps(payload, separators=(',', ':'))
-        headers = get_nobitex_headers("POST", path, body)
-        if not headers:
-            return {"success": False, "filled": 0.0, "reason": "sign_fail"}
-        try:
-            res = requests.post(f"https://apiv2.nobitex.ir{path}", headers=headers, data=body, timeout=12)
-            data = res.json() if res.headers.get('content-type', '').startswith('application/json') else {}
-            if data.get('status') == 'ok':
-                order_id = data.get('order', {}).get('id')
-                add_log(f"✅ سفارش {order_type.upper()} {base_currency.upper()} ثبت شد | ID: {order_id}")
-                break
-            else:
-                add_log(f"❌ خطای نوبیتکس: {res.text[:200]}")
-        except Exception as e:
-            add_log(f"❌ خطای ارتباط سفارش: {e}")
-    if order_id is None and not TEST_MODE:
-        return {"success": False, "filled": 0.0, "reason": "order_failed"}
+    try:
+        res = requests.post(f"https://apiv2.nobitex.ir{path}", headers=headers, data=body, timeout=12)
+        data = res.json() if res.headers.get('content-type', '').startswith('application/json') else {}
+        if data.get('status') == 'ok':
+            order_id = data.get('order', {}).get('id')
+            add_log(f"📤 سفارش {order_type.upper()} {base_currency.upper()} ثبت شد | ID: {order_id}")
+        else:
+            add_log(f"❌ خطای نوبیتکس در ثبت سفارش: {res.text[:200]}")
+            return {"success": False, "filled": 0.0, "reason": "exchange_reject"}
+    except Exception as e:
+        add_log(f"❌ خطای ارتباط سفارش: {e}")
+        return {"success": False, "filled": 0.0, "reason": "connection"}
 
-    time.sleep(1.2)
+    # ۲. بررسی پر شدن سفارش و لغو در صورت باز ماندن
+    filled = 0.0
+    for _ in range(4):
+        time.sleep(0.7)
+        if not is_margin:
+            after_base = get_currency_balance(base_currency, "spot")
+            if order_type == "buy":
+                filled = max(0.0, round(after_base - before_base, 8))
+            else:
+                filled = max(0.0, round(before_base - after_base, 8))
+            if filled > DUST:
+                break
+
+    # بررسی سفارشات باز: اگر سفارش هنوز باز است، لغو شود تا USDT قفل نماند
+    open_orders = get_open_orders()
+    still_open = any(o.get('id') == order_id for o in open_orders) if order_id else False
+    if still_open:
+        add_log(f"⚠️ سفارش {order_id} پر نشد؛ در حال لغو برای آزادسازی سرمایه...")
+        cancel_order_by_id(order_id)
+        time.sleep(0.8)
+        if not is_margin:
+            after_base = get_currency_balance(base_currency, "spot")
+            filled = max(0.0, round(after_base - before_base, 8)) if order_type == "buy" else max(0.0, round(before_base - after_base, 8))
+
     get_wallet_summary(force_update=True)
 
-    filled = amount
-    if not is_margin:
-        after_base = get_currency_balance(base_currency, "spot")
-        if order_type == "buy":
-            filled = max(0.0, round(after_base - before_base, 8))
-        else:
-            filled = max(0.0, round(before_base - after_base, 8))
-        if filled <= DUST and amount > DUST:
-            filled = amount  # fallback if wallet update delay
+    if filled <= DUST:
+        add_log(f"❌ سفارش {order_id} پر نشد و لغو شد. سرمایه آزاد شد.")
+        return {"success": False, "filled": 0.0, "order_id": order_id, "reason": "unfilled_canceled"}
 
+    add_log(f"✅ سفارش پر شد | مقدار واقعی: {filled}")
     return {"success": True, "filled": filled, "order_id": order_id, "requested": amount}
 
 # ================= داده بازار و اندیکاتورها =================
@@ -404,7 +494,8 @@ def on_ws_message(ws, message):
                 t = pub["data"]
                 sym = t.get("symbol")
                 p = float(t.get("lastTradePrice") or t.get("bestAskPrice") or 0)
-                if sym and p > 0: live_prices[sym] = p
+                if sym and p > 0:
+                    live_prices[normalize_symbol(sym)] = p
     except Exception: pass
 
 def on_ws_close(ws, *a):
@@ -420,8 +511,9 @@ def start_ws():
                            on_open=on_ws_open, on_message=on_ws_message, on_close=on_ws_close).run_forever()
 
 def get_ohlc_data(symbol, resolution=60, limit=50):
+    sym = normalize_symbol(symbol)
     end = int(time.time()); start = end - limit * resolution * 60
-    url = f"https://apiv2.nobitex.ir/market/udf/history?symbol={symbol}&resolution={resolution}&from={start}&to={end}"
+    url = f"https://apiv2.nobitex.ir/market/udf/history?symbol={sym}&resolution={resolution}&from={start}&to={end}"
     try:
         res = requests.get(url, timeout=8)
         if res.status_code == 200 and res.json().get('s') == 'ok':
@@ -553,23 +645,24 @@ def get_binance_scan():
         return r.json() if r.status_code == 200 else {"gainers": [], "losers": []}
     except Exception: return {"gainers": [], "losers": []}
 
-# ================= سینک پوزیشن با کیف پول =================
+# ================= سینک امن با کیف پول =================
 def sync_with_exchange():
     state = get_state()
     if TEST_MODE: return
     if state.in_position:
         sym = normalize_symbol(state.active_symbol)
-        base = sym.replace("USDT","").lower()
+        base = base_currency_of(sym)
         actual = get_currency_balance(base, "spot")
         if actual <= DUST:
-            add_log("🔄 SYNC: دارایی ارز در کیف پول صفر است. ریست پوزیشن.")
+            canceled = cancel_open_orders(symbol=sym)
+            add_log(f"🔄 SYNC: {base.upper()} در کیف پول نیست. {canceled} سفارش باز لغو شد و پوزیشن ریست شد.")
             state.in_position = False; state.position_size = 0.0; state.partial_tp_hit = False
             db.session.commit()
+            get_wallet_summary(force_update=True)
         elif actual < state.position_size * 0.99:
-            state.position_size = actual
-            db.session.commit()
+            state.position_size = actual; db.session.commit()
 
-# ================= ربات EMA و شکارچی =================
+# ================= ربات EMA و Movers Hunter =================
 def bot_logic_loop():
     last_movers_time = 0; movers_cache = {"gainers": [], "losers": []}
     last_log_time = 0; last_sync = 0
@@ -596,17 +689,27 @@ def bot_logic_loop():
                     time.sleep(10); continue
 
                 # سینک دوره‌ای پوزیشن با کیف پول
-                if state.in_position and time.time() - last_sync > 30:
+                if state.in_position and time.time() - last_sync > 25:
                     sym = normalize_symbol(state.active_symbol)
-                    base = sym.replace("USDT","").lower()
+                    base = base_currency_of(sym)
                     actual = get_currency_balance(base, "spot")
                     if actual <= DUST:
-                        add_log(f"🔄 SYNC: {base.upper()} در کیف پول نیست. ریست پوزیشن.")
+                        canceled = cancel_open_orders(symbol=sym)
+                        add_log(f"🔄 SYNC: {base.upper()} در کیف پول نیست. {canceled} سفارش باز لغو شد. ریست پوزیشن.")
                         state.in_position = False; state.position_size = 0.0; state.partial_tp_hit = False
                         db.session.commit()
+                        get_wallet_summary(force_update=True)
                     elif actual < state.position_size * 0.99:
                         state.position_size = actual; db.session.commit()
                     last_sync = time.time()
+
+                # اگر USDT قفل شده باشد و موجودی آزاد کم باشد، سفارشات باز قدیمی را لغو کن
+                summary = get_wallet_summary(force_update=False)
+                if summary["spot"].get("blocked_usdt", 0.0) > 1.0 and summary["spot"]["usdt"] < MIN_TRADE_USDT:
+                    canceled = cancel_open_orders(cancel_all=True)
+                    if canceled > 0:
+                        add_log(f"🧹 {canceled} سفارش باز قفل‌کننده USDT لغو شد.")
+                        get_wallet_summary(force_update=True)
 
                 # ۱. شکارچی بازار
                 if state.active_strategy == "movers_hunter" and not state.in_position:
@@ -656,6 +759,10 @@ def bot_logic_loop():
                             risk_amt = balance * RISK_PER_TRADE_PERCENT
                             size = risk_amt / abs(cur_price - sl) if abs(cur_price - sl) > 0 else 0
                             size = math.floor(size * 1e6) / 1e6
+                            # محدود کردن حجم به کل موجودی آزاد USDT
+                            avail_usdt = get_account_balance(False)
+                            if size * cur_price > avail_usdt * 0.95:
+                                size = math.floor((avail_usdt * 0.95 / cur_price) * 1e6) / 1e6
                             if size * cur_price >= MIN_TRADE_USDT:
                                 res = execute_nobitex_order("buy", size, cur_price, symbol_override=best)
                                 if res.get("success") and res.get("filled", 0) > DUST:
@@ -740,6 +847,9 @@ def bot_logic_loop():
                             risk_amt = balance * RISK_PER_TRADE_PERCENT
                             size = risk_amt / abs(cur_price - sl) if abs(cur_price - sl) > 0 else 0
                             size = math.floor(size * 1e6) / 1e6
+                            avail = get_account_balance(False)
+                            if size * cur_price > avail * 0.95:
+                                size = math.floor((avail * 0.95 / cur_price) * 1e6) / 1e6
                             if size * cur_price >= MIN_TRADE_USDT:
                                 res = execute_nobitex_order("buy", size, cur_price, symbol_override=current_symbol)
                                 if res.get("success") and res.get("filled", 0) > DUST:
@@ -751,21 +861,6 @@ def bot_logic_loop():
                                     db.session.commit()
                                     add_log(f"LONG {current_symbol} | Filled: {res['filled']}")
                                     send_bale(f"LONG {current_symbol} باز شد.")
-                        elif signal == "short" and ALLOW_SPOT_SHORT:
-                            sl = cur_price + atr * 2.2
-                            risk_amt = balance * RISK_PER_TRADE_PERCENT
-                            size = risk_amt / abs(sl - cur_price) if abs(sl - cur_price) > 0 else 0
-                            size = math.floor(size * 1e6) / 1e6
-                            if size * cur_price >= MIN_TRADE_USDT:
-                                res = execute_nobitex_order("sell", size, cur_price, symbol_override=current_symbol)
-                                if res.get("success") and res.get("filled", 0) > DUST:
-                                    state.in_position = True; state.position_type = "short"
-                                    state.entry_price = cur_price; state.stop_loss = sl
-                                    state.take_profit = cur_price - atr * 3.0
-                                    state.position_size = res["filled"]
-                                    state.daily_trades_count += 1; state.partial_tp_hit = False
-                                    db.session.commit()
-                                    add_log(f"SHORT {current_symbol} | Filled: {res['filled']}")
                     else:
                         if time.time() - last_log_time > 60:
                             add_log(f"🔎 Analyzing {current_symbol}... Waiting signal.")
@@ -778,7 +873,7 @@ def bot_logic_loop():
                         if cur_price >= state.take_profit and not state.partial_tp_hit:
                             half = math.floor((state.position_size / 2) * 1e6) / 1e6
                             if half * cur_price >= MIN_TRADE_USDT:
-                                res = execute_nobitex_order("sell", half, cur_price, symbol_override=current_symbol, is_close=False)
+                                res = execute_nobitex_order("sell", half, cur_price, symbol_override=current_symbol)
                                 if res.get("success"):
                                     sold = res.get("filled", half)
                                     state.position_size = max(0.0, state.position_size - sold)
@@ -835,7 +930,7 @@ def grid_logic_loop():
                 if state and state.is_active and state.upper_price > 0 and state.lower_price > 0:
                     o = get_ohlc_data(state.symbol, 5, 2)
                     if o and o['close']:
-                        cur = live_prices.get(state.symbol, o['close'][-1])
+                        cur = live_prices.get(normalize_symbol(state.symbol), o['close'][-1])
                         if cur <= state.lower_price * 0.95:
                             add_grid_log("🚨 HARD STOP LOSS GRID! Stopping.")
                             state.is_active = False; db.session.commit()
@@ -965,6 +1060,11 @@ def wallet_balance():
 def wallet_details():
     force = request.args.get('force', '0') == '1'
     return jsonify(get_wallet_summary(force_update=force))
+
+@app.route('/cancel_open_orders', methods=['POST'])
+def api_cancel_open_orders():
+    canceled = cancel_open_orders(cancel_all=True)
+    return jsonify({"status": "success", "canceled": canceled, "message": f"{canceled} سفارش باز لغو شد."})
 
 @app.route('/journal', methods=['GET'])
 def get_journal():
@@ -1112,22 +1212,37 @@ def analyze_chart():
         return jsonify({"analysis": text}) if text else (jsonify({"error": "AI Failed"}), 500)
     except Exception as e: return jsonify({"error": str(e)}), 500
 
-# ================= راه‌اندازی =================
+# ================= راه‌اندازی امن تردها با Lock =================
+threads_lock = threading.Lock()
 threads_started = False
-@app.before_request
-def start_threads():
+
+def init_background_threads():
     global threads_started
-    if not threads_started:
+    with threads_lock:
+        if threads_started:
+            return
         with app.app_context():
             db.create_all(); ensure_db_schema()
             if not BotState.query.first(): db.session.add(BotState())
             if not GridState.query.first(): db.session.add(GridState())
             if not ArbBotState.query.first(): db.session.add(ArbBotState())
-            db.session.commit(); sync_with_exchange()
+            db.session.commit()
+            # در استارتاپ هر سفارش باز قدیمی که سرمایه را قفل کرده لغو شود
+            canceled = cancel_open_orders(cancel_all=True)
+            if canceled > 0:
+                print(f"🧹 Startup: {canceled} open orders canceled.", flush=True)
+            sync_with_exchange()
+            get_wallet_summary(force_update=True)
         for fn in (start_ws, bot_logic_loop, grid_logic_loop, arb_bot_logic_loop,
                    pump_dump_auto_loop, arbitrage_alert_loop, daily_report_loop):
             threading.Thread(target=fn, daemon=True).start()
         threads_started = True
 
+@app.before_request
+def ensure_threads():
+    if not threads_started:
+        init_background_threads()
+
 if __name__ == '__main__':
+    init_background_threads()
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)), threaded=True)
