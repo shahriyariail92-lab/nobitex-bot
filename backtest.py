@@ -22,7 +22,7 @@ DAYS_TO_FETCH = 60
 RESOLUTION = 60
 
 # 🆕 اگر True باشد، در بازار رِنج هم اجازه معامله می‌دهد (فقط برای تست)
-RELAX_REGIME = False
+RELAX_REGIME = True
 
 FILTER_STATS = defaultdict(lambda: defaultdict(int))
 
