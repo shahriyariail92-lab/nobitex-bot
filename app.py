@@ -20,20 +20,48 @@ def after_request(response):
     response.headers.add('Access-Control-Allow-Methods', 'GET,PUT,POST,DELETE,OPTIONS')
     return response
 
-# ================= تنظیمات =================
+# ================= 🆕 حالت‌های اجرا =================
+# PAPER_TRADE_MODE=True → سیگنال‌ها و معاملات شبیه‌سازی می‌شوند (بدون سفارش واقعی)
+# PAPER_TRADE_MODE=False → معاملات واقعی روی نوبیتکس
+# TEST_MODE=True (سازگاری قدیمی) → موجودی مجازی ثابت ۱۰۰۰ دلار
+PAPER_TRADE_MODE = True     # 🔴 فعلاً روشن — برای فاز Paper Trading
 TEST_MODE = False
-RISK_PER_TRADE_PERCENT = 0.02
-DAILY_DRAWDOWN_LIMIT = -3.0
-FEE_PERCENT = 0.5
+
+# ================= تنظیمات v7.2.2 (هماهنگ با بک‌تست) =================
+FEE_PERCENT = 0.35          # کارمزد واقع‌گرایانه نوبیتکس
+RISK_PER_TRADE_PERCENT = 0.01
+MAX_NOTIONAL_PERCENT = 0.30  # سقف ۳۰٪ سرمایه در هر معامله
+DAILY_DRAWDOWN_LIMIT = -2.5
 MAX_CONSECUTIVE_LOSSES = 3
-MAX_DAILY_TRADES = 6
+MAX_DAILY_TRADES = 4
 MIN_TRADE_USDT = 5.0
+TIME_STOP_HOURS = 12        # از ۸ به ۱۲ ساعت
+
+# فیلترهای v7.2.2
+MIN_RR_NET = 1.2
+MIN_ATR_PCT = 0.5
+MAX_ATR_PCT = 8.0
+MIN_LIQUIDITY_USDT = 500000
+MAX_SPREAD_PCT = 0.8
+RADAR_VETO_SCORE = 70
+RS_LOOKBACK_DAYS = 30       # پنجره قدرت نسبی
+RS_FACTOR = 0.95            # sym_ret باید > btc_ret * 0.95 باشد
+
+# مدیریت خروج v7.2.2
+TP1_R_MULT = 1.5            # TP1 در 1.5R
+TP1_SELL_PCT = 0.30         # فروش ۳۰٪ در TP1 (نه ۵۰٪)
+SL_ATR_MULT = 1.5           # SL = 1.5 ATR
+TRAIL_ATR_MULT = 2.5        # تریلینگ 2.5 ATR
+BE_ATR_MULT = 0.5           # SL به entry + 0.5 ATR بعد از TP1
+
+ALLOW_MARGIN_SHORT = False  # شورت مارجین هنوز غیرفعال
 ALLOW_SPOT_SHORT = False
 EMA_ALLOCATION_PERCENT = 0.60
 GRID_ALLOCATION_PERCENT = 0.20
 ARB_ALLOCATION_PERCENT = 0.20
 DUST = 1e-8
 
+# ================= کلیدها =================
 GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '').strip()
 if GEMINI_API_KEY: gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 GROQ_API_KEY = os.environ.get('GROQ_API_KEY', '').strip()
@@ -43,7 +71,7 @@ BALE_CHAT_ID = os.environ.get('BALE_CHAT_ID', '').strip()
 NOBITEX_API_KEY = os.environ.get('NOBITEX_API_KEY', '').strip()
 NOBITEX_SECRET_KEY = os.environ.get('NOBITEX_SECRET_KEY', '').strip()
 
-print(f"🚀 STARTUP CHECK | API_KEY_SET={bool(NOBITEX_API_KEY)} | SECRET_KEY_SET={bool(NOBITEX_SECRET_KEY)}", flush=True)
+print(f"🚀 STARTUP v7.2.2 | PAPER={PAPER_TRADE_MODE} | API={bool(NOBITEX_API_KEY)} | SECRET={bool(NOBITEX_SECRET_KEY)}", flush=True)
 
 # ================= دیتابیس =================
 db_url_str = os.environ.get('DATABASE_URL', 'sqlite:///local.db').strip()
@@ -67,6 +95,7 @@ class BotState(db.Model):
     stop_loss = db.Column(db.Float, default=0.0)
     take_profit = db.Column(db.Float, default=0.0)
     position_size = db.Column(db.Float, default=0.0)
+    position_size_initial = db.Column(db.Float, default=0.0)  # 🆕 برای پیگیری درصد فروش
     active_symbol = db.Column(db.String(20), default="BTCUSDT")
     active_strategy = db.Column(db.String(20), default="ema")
     daily_pnl_percent = db.Column(db.Float, default=0.0)
@@ -76,6 +105,10 @@ class BotState(db.Model):
     logs = db.Column(db.Text, default="[System] Database initialized.")
     partial_tp_hit = db.Column(db.Boolean, default=False)
     last_trade_time = db.Column(db.Float, default=0.0)
+    position_open_time = db.Column(db.Float, default=0.0)
+    highest_price = db.Column(db.Float, default=0.0)  # 🆕 برای تریلینگ
+    partial_pnl_usdt = db.Column(db.Float, default=0.0)  # 🆕 سود تحقق‌یافته TP1
+    buy_fee_paid = db.Column(db.Float, default=0.0)  # 🆕 کارمزد خرید
 
 class TradeHistory(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -86,6 +119,8 @@ class TradeHistory(db.Model):
     pnl_percent = db.Column(db.Float)
     date = db.Column(db.String(30))
     bot_name = db.Column(db.String(10), default="EMA")
+    strategy_name = db.Column(db.String(30), default="")
+    is_paper = db.Column(db.Boolean, default=False)  # 🆕
 
 class GridState(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -94,7 +129,7 @@ class GridState(db.Model):
     upper_price = db.Column(db.Float, default=0.0)
     lower_price = db.Column(db.Float, default=0.0)
     grid_count = db.Column(db.Integer, default=5)
-    logs = db.Column(db.Text, default="[Grid System] Ready.")
+    logs = db.Column(db.Text, default="[Grid] Ready.")
 
 class ArbBotState(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -105,18 +140,30 @@ class ArbBotState(db.Model):
     entry_spread = db.Column(db.Float, default=0.0)
     entry_nobitex_price = db.Column(db.Float, default=0.0)
     stop_loss_price = db.Column(db.Float, default=0.0)
-    logs = db.Column(db.Text, default="[Arb System] Ready.")
+    logs = db.Column(db.Text, default="[Arb] Ready.")
 
 def ensure_db_schema():
     try:
         if db_url_str.startswith("sqlite"):
             with db.engine.connect() as conn:
-                cols = [row[1] for row in conn.execute(text("PRAGMA table_info(bot_state)")).fetchall()]
-                if cols and 'last_trade_time' not in cols:
-                    conn.execute(text("ALTER TABLE bot_state ADD COLUMN last_trade_time FLOAT DEFAULT 0.0"))
-                    conn.commit()
+                cols = [r[1] for r in conn.execute(text("PRAGMA table_info(bot_state)")).fetchall()]
+                migrations = [
+                    ('last_trade_time', 'FLOAT DEFAULT 0.0'),
+                    ('position_open_time', 'FLOAT DEFAULT 0.0'),
+                    ('position_size_initial', 'FLOAT DEFAULT 0.0'),
+                    ('highest_price', 'FLOAT DEFAULT 0.0'),
+                    ('partial_pnl_usdt', 'FLOAT DEFAULT 0.0'),
+                    ('buy_fee_paid', 'FLOAT DEFAULT 0.0'),
+                ]
+                for col_name, col_type in migrations:
+                    if cols and col_name not in cols:
+                        conn.execute(text(f"ALTER TABLE bot_state ADD COLUMN {col_name} {col_type}"))
+                th_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(trade_history)")).fetchall()]
+                if th_cols and 'is_paper' not in th_cols:
+                    conn.execute(text("ALTER TABLE trade_history ADD COLUMN is_paper BOOLEAN DEFAULT 0"))
+                conn.commit()
     except Exception as e:
-        print(f"Schema ensure warning: {e}", flush=True)
+        print(f"Schema: {e}", flush=True)
 
 def get_state():
     state = BotState.query.first()
@@ -124,10 +171,9 @@ def get_state():
         state = BotState(); db.session.add(state); db.session.commit()
     return state
 
-# ================= احراز هویت Ed25519 =================
+# ================= احراز هویت =================
 def get_nobitex_headers(method, path, body_str=""):
-    if not NOBITEX_API_KEY or not NOBITEX_SECRET_KEY:
-        return None
+    if not NOBITEX_API_KEY or not NOBITEX_SECRET_KEY: return None
     ts = str(int(time.time() * 1000))
     msg = f"{ts}{method}{path}{body_str}".encode('utf-8')
     try:
@@ -138,14 +184,10 @@ def get_nobitex_headers(method, path, body_str=""):
         pk = ed25519.Ed25519PrivateKey.from_private_bytes(dec)
         sig = base64.urlsafe_b64encode(pk.sign(msg)).decode('utf-8').rstrip('=')
     except Exception as e:
-        print(f"❌ Signature Error: {e}", flush=True); return None
-    return {
-        "Nobitex-Key": NOBITEX_API_KEY,
-        "Nobitex-Signature": sig,
-        "Nobitex-Timestamp": ts,
-        "Content-Type": "application/json",
-        "User-Agent": "TraderBot/Pro-6.0.0"
-    }
+        print(f"❌ Signature: {e}", flush=True); return None
+    return {"Nobitex-Key": NOBITEX_API_KEY, "Nobitex-Signature": sig,
+            "Nobitex-Timestamp": ts, "Content-Type": "application/json",
+            "User-Agent": "TraderBot/Pro-7.2.2"}
 
 # ================= توابع کمکی =================
 def normalize_symbol(sym):
@@ -158,352 +200,40 @@ def base_currency_of(symbol):
 def add_log(msg):
     try:
         state = get_state()
-        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
-        state.logs = '\n'.join(([line] + (state.logs.split('\n') if state.logs else []))[:30])
+        prefix = "[PAPER] " if PAPER_TRADE_MODE else ""
+        line = f"[{time.strftime('%H:%M:%S')}] {prefix}{msg}"
+        state.logs = '\n'.join(([line] + (state.logs.split('\n') if state.logs else []))[:40])
         db.session.commit()
-    except Exception:
-        db.session.rollback()
+    except Exception: db.session.rollback()
     print(msg, flush=True)
-
-def add_grid_log(msg):
-    try:
-        state = GridState.query.first()
-        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
-        state.logs = '\n'.join(([line] + (state.logs.split('\n') if state.logs else []))[:30])
-        db.session.commit()
-    except Exception: db.session.rollback()
-
-def add_arb_log(msg):
-    try:
-        state = ArbBotState.query.first()
-        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
-        state.logs = '\n'.join(([line] + (state.logs.split('\n') if state.logs else []))[:30])
-        db.session.commit()
-    except Exception: db.session.rollback()
 
 def send_bale(msg):
     if not BALE_BOT_TOKEN or not BALE_CHAT_ID: return
     try:
+        if PAPER_TRADE_MODE: msg = "📝 [PAPER] " + msg
         requests.post(f"https://tapi.bale.ai/bot{BALE_BOT_TOKEN}/sendMessage",
                       json={"chat_id": BALE_CHAT_ID, "text": msg}, timeout=8)
     except Exception: pass
 
-# ================= مدیریت سفارشات باز و کیف پول =================
-def get_open_orders():
-    if TEST_MODE or not NOBITEX_API_KEY: return []
-    path = "/market/orders/list"
-    body = json.dumps({"status": "open"}, separators=(',', ':'))
-    headers = get_nobitex_headers("POST", path, body)
-    if not headers: return []
-    try:
-        res = requests.post(f"https://apiv2.nobitex.ir{path}", headers=headers, data=body, timeout=8)
-        if res.status_code == 200 and res.json().get('status') == 'ok':
-            return res.json().get('orders', [])
-    except Exception as e:
-        print(f"Open orders fetch err: {e}", flush=True)
-    return []
-
-def cancel_order_by_id(order_id):
-    if TEST_MODE or not order_id: return False
-    for path, payload in [
-        ("/market/orders/update-status", {"order_id": order_id, "status": "canceled"}),
-        ("/market/orders/cancel-batch", {"order_ids": [order_id]})
-    ]:
-        body = json.dumps(payload, separators=(',', ':'))
-        headers = get_nobitex_headers("POST", path, body)
-        if not headers: continue
-        try:
-            res = requests.post(f"https://apiv2.nobitex.ir{path}", headers=headers, data=body, timeout=8)
-            if res.status_code == 200 and res.json().get('status') == 'ok':
-                print(f"✅ Open order {order_id} canceled via {path}", flush=True)
-                return True
-        except Exception:
-            continue
-    return False
-
-def cancel_open_orders(symbol=None, cancel_all=False):
-    orders = get_open_orders()
-    if not orders: return 0
-    canceled = 0
-    target_base = base_currency_of(symbol) if symbol else None
-    for o in orders:
-        o_src = str(o.get('srcCurrency', '')).lower()
-        o_dst = str(o.get('dstCurrency', '')).lower()
-        o_sym = f"{o_src}usdt" if o_dst == 'usdt' else f"{o_dst}usdt"
-        if cancel_all or (target_base and (o_src == target_base or o_dst == target_base)):
-            if cancel_order_by_id(o.get('id')):
-                canceled += 1
-    if canceled > 0:
-        time.sleep(0.5)
-        get_wallet_summary(force_update=True)
-    return canceled
-
-wallet_cache = {"spot": {"usdt": 0.0, "irt": 0.0, "assets": [], "blocked_usdt": 0.0},
-                "margin": {"usdt": 0.0, "irt": 0.0, "assets": []},
-                "last_update": 0.0}
-wallet_lock = threading.Lock()
-
-def fetch_wallets(wallet_type="spot"):
-    if TEST_MODE:
-        if wallet_type == "spot":
-            return [{"currency":"usdt","balance":"1000","activeBalance":"1000"},
-                    {"currency":"doge","balance":"500","activeBalance":"500"}]
-        return []
-    if not NOBITEX_API_KEY or not NOBITEX_SECRET_KEY:
-        return []
-    path = "/users/wallets/list"
-    body = json.dumps({"type": wallet_type} if wallet_type else {}, separators=(',', ':'))
-    headers = get_nobitex_headers("POST", path, body)
-    if not headers: return []
-    try:
-        res = requests.post(f"https://apiv2.nobitex.ir{path}", headers=headers, data=body, timeout=8)
-        if res.status_code == 200 and res.json().get('status') == 'ok':
-            return res.json().get('wallets', [])
-        print(f"Wallet {wallet_type} HTTP {res.status_code}: {res.text[:200]}", flush=True)
-    except Exception as e:
-        print(f"Wallet {wallet_type} err: {e}", flush=True)
-    return []
-
-def parse_balances(wallets):
-    usdt_active = usdt_total = irt = blocked_usdt = 0.0
-    for w in wallets:
-        curr = str(w.get('currency', '')).strip().lower()
-        active = float(w.get('activeBalance') or 0.0)
-        total = float(w.get('balance') or 0.0)
-        blocked = max(0.0, total - active)
-        if curr == 'usdt':
-            usdt_active += active
-            usdt_total += total if total > 0 else active
-            blocked_usdt += blocked
-        elif curr in ('rls', 'irt'):
-            irt += active if active > 0 else total
-    return round(usdt_active, 4), round(usdt_total, 4), round(irt, 2), round(blocked_usdt, 4)
-
-def extract_assets(wallets):
-    assets = []
-    for w in wallets:
-        curr = str(w.get('currency', '')).strip().lower()
-        if curr in ('usdt', 'rls', 'irt'): continue
-        active = float(w.get('activeBalance') or 0.0)
-        total = float(w.get('balance') or 0.0)
-        bal = active if active > 0 else total
-        if bal > DUST:
-            assets.append({"currency": curr.upper(), "balance": round(bal, 8)})
-    assets.sort(key=lambda x: x['balance'], reverse=True)
-    return assets
-
-def get_wallet_summary(force_update=False):
-    global wallet_cache
-    with wallet_lock:
-        now = time.time()
-        if not force_update and (now - wallet_cache["last_update"] < 20):
-            return {
-                "spot": {"usdt": wallet_cache["spot"]["usdt"], "irt": wallet_cache["spot"]["irt"],
-                         "blocked_usdt": wallet_cache["spot"].get("blocked_usdt", 0.0),
-                         "assets": [dict(a) for a in wallet_cache["spot"]["assets"]]},
-                "margin": {"usdt": wallet_cache["margin"]["usdt"], "irt": wallet_cache["margin"]["irt"],
-                           "assets": [dict(a) for a in wallet_cache["margin"]["assets"]]}
-            }
-        spot_w = fetch_wallets("spot")
-        s_active, s_total, s_irt, s_blocked = parse_balances(spot_w)
-        s_assets = extract_assets(spot_w)
-
-        margin_w = fetch_wallets("margin")
-        m_active, m_total, m_irt, _ = parse_balances(margin_w)
-        m_assets = extract_assets(margin_w)
-
-        if m_total == 0 and m_irt == 0:
-            all_w = fetch_wallets("")
-            if any(str(w.get('type', '')).lower() == 'margin' for w in all_w):
-                mw = [w for w in all_w if str(w.get('type', '')).lower() == 'margin']
-                m_active, m_total, m_irt, _ = parse_balances(mw)
-                m_assets = extract_assets(mw)
-
-        wallet_cache["spot"] = {"usdt": s_active, "total_usdt": s_total,
-                                "blocked_usdt": s_blocked, "irt": round(s_irt / 10, 0), "assets": s_assets}
-        wallet_cache["margin"] = {"usdt": m_active, "total_usdt": m_total,
-                                  "irt": round(m_irt / 10, 0), "assets": m_assets}
-        wallet_cache["last_update"] = now
-        print(f"✅ WALLET | Spot Active USDT={s_active} (Total={s_total}, Blocked={s_blocked}), IRT={round(s_irt/10)}, Assets={len(s_assets)} | Margin USDT={m_active}", flush=True)
-        return {
-            "spot": {"usdt": s_active, "irt": round(s_irt / 10, 0), "blocked_usdt": s_blocked,
-                     "assets": [dict(a) for a in s_assets]},
-            "margin": {"usdt": m_active, "irt": round(m_irt / 10, 0), "assets": [dict(a) for a in m_assets]}
-        }
-
-def get_account_balance(force_update=False):
-    return float(get_wallet_summary(force_update)["spot"]["usdt"])
-
-def get_allocated_balance(bot_type):
-    total = get_account_balance(False)
-    if bot_type == "EMA": return total * EMA_ALLOCATION_PERCENT
-    if bot_type == "GRID": return total * GRID_ALLOCATION_PERCENT
-    if bot_type == "ARB": return total * ARB_ALLOCATION_PERCENT
-    return 0.0
-
-def get_currency_balance(currency, wallet_type="spot"):
-    wallets = fetch_wallets(wallet_type)
-    total = 0.0
-    cur = currency.strip().lower()
-    for w in wallets:
-        if str(w.get('currency', '')).strip().lower() == cur:
-            active = float(w.get('activeBalance') or 0.0)
-            bal = float(w.get('balance') or 0.0)
-            total += active if active > 0 else bal
-    return round(total, 8)
-
-# ================= قیمت و اجرای سفارش امن =================
+# ================= داده بازار =================
 live_prices = {}
 
-def get_current_price(symbol):
-    norm = normalize_symbol(symbol)
-    if norm in live_prices and live_prices[norm] > 0:
-        return live_prices[norm]
-    ohlc = get_ohlc_data(norm, 5, 2)
-    if ohlc and ohlc['close']:
-        return ohlc['close'][-1]
-    return 0.0
-
-def execute_nobitex_order(order_type, amount, price=0, is_margin=False, symbol_override=None, is_close=False):
-    state = get_state()
-    symbol = normalize_symbol(symbol_override or state.active_symbol)
-    base_currency = base_currency_of(symbol)
-    amount = float(amount)
-    if amount <= 0:
-        return {"success": False, "filled": 0.0, "reason": "amount<=0"}
-
-    # ۱. لغو سفارشات باز قبلی برای آزادسازی USDT/SOL قفل‌شده
-    if not is_margin:
-        canceled = cancel_open_orders(symbol=symbol)
-        if canceled > 0:
-            add_log(f"🧹 {canceled} سفارش باز قدیمی برای {symbol} لغو شد.")
-
-    if price <= 0:
-        price = get_current_price(symbol)
-    if price <= 0:
-        add_log(f"❌ قیمت برای {symbol} نامعتبر است.")
-        return {"success": False, "filled": 0.0, "reason": "no_price"}
-
-    before_base = 0.0
-    if not is_margin:
-        before_base = get_currency_balance(base_currency, "spot")
-        if order_type == "buy":
-            usdt_bal = get_currency_balance("usdt", "spot")
-            max_cost = usdt_bal * 0.98
-            if max_cost < MIN_TRADE_USDT:
-                add_log(f"⚠️ خرید رد شد: موجودی USDT آزاد کافی نیست (${round(usdt_bal,2)}).")
-                return {"success": False, "filled": 0.0, "reason": "insufficient_usdt"}
-            if amount * price > max_cost:
-                amount = math.floor((max_cost / price) * 1e6) / 1e6
-            if amount * price < MIN_TRADE_USDT:
-                add_log(f"⚠️ خرید رد شد: ارزش سفارش کمتر از ${MIN_TRADE_USDT} (موجودی آزاد USDT: ${round(usdt_bal,2)}).")
-                return {"success": False, "filled": 0.0, "reason": "min_notional"}
-        else:
-            if amount > before_base:
-                amount = math.floor(before_base * 1e6) / 1e6
-            if amount <= DUST:
-                add_log(f"⚠️ فروش رد شد: موجودی {base_currency.upper()} صفر است.")
-                return {"success": False, "filled": 0.0, "reason": "no_base_balance"}
-            if not is_close and amount * price < MIN_TRADE_USDT:
-                add_log(f"⚠️ فروش رد شد: ارزش سفارش کمتر از ${MIN_TRADE_USDT}")
-                return {"success": False, "filled": 0.0, "reason": "min_notional"}
-
-    if TEST_MODE:
-        add_log(f"🧪 [TEST] {order_type.upper()} {amount} {base_currency.upper()} @ {price}")
-        return {"success": True, "filled": amount, "order_id": 0}
-
-    if not NOBITEX_API_KEY or not NOBITEX_SECRET_KEY:
-        add_log("❌ کلید API نوبیتکس موجود نیست.")
-        return {"success": False, "filled": 0.0, "reason": "no_api_key"}
-
-    path = "/margin/orders/add" if is_margin else "/market/orders/add"
-    payload = {
-        "type": order_type,
-        "srcCurrency": base_currency,
-        "dstCurrency": "usdt",
-        "amount": str(round(amount, 8))
-    }
-
-    # سفارش Limit تهاجمی تضمین‌کننده پر شدن فوری (Taker)
-    if order_type == "buy":
-        aggressive_price = round(price * 1.005, 8)
-    else:
-        aggressive_price = round(price * 0.995, 8)
-    payload["price"] = str(aggressive_price)
-    payload["execution"] = "limit"
-
-    body = json.dumps(payload, separators=(',', ':'))
-    headers = get_nobitex_headers("POST", path, body)
-    if not headers:
-        return {"success": False, "filled": 0.0, "reason": "sign_fail"}
-
-    order_id = None
-    try:
-        res = requests.post(f"https://apiv2.nobitex.ir{path}", headers=headers, data=body, timeout=12)
-        data = res.json() if res.headers.get('content-type', '').startswith('application/json') else {}
-        if data.get('status') == 'ok':
-            order_id = data.get('order', {}).get('id')
-            add_log(f"📤 سفارش {order_type.upper()} {base_currency.upper()} ثبت شد | ID: {order_id}")
-        else:
-            add_log(f"❌ خطای نوبیتکس در ثبت سفارش: {res.text[:200]}")
-            return {"success": False, "filled": 0.0, "reason": "exchange_reject"}
-    except Exception as e:
-        add_log(f"❌ خطای ارتباط سفارش: {e}")
-        return {"success": False, "filled": 0.0, "reason": "connection"}
-
-    # ۲. بررسی پر شدن سفارش و لغو در صورت باز ماندن
-    filled = 0.0
-    for _ in range(4):
-        time.sleep(0.7)
-        if not is_margin:
-            after_base = get_currency_balance(base_currency, "spot")
-            if order_type == "buy":
-                filled = max(0.0, round(after_base - before_base, 8))
-            else:
-                filled = max(0.0, round(before_base - after_base, 8))
-            if filled > DUST:
-                break
-
-    # بررسی سفارشات باز: اگر سفارش هنوز باز است، لغو شود تا USDT قفل نماند
-    open_orders = get_open_orders()
-    still_open = any(o.get('id') == order_id for o in open_orders) if order_id else False
-    if still_open:
-        add_log(f"⚠️ سفارش {order_id} پر نشد؛ در حال لغو برای آزادسازی سرمایه...")
-        cancel_order_by_id(order_id)
-        time.sleep(0.8)
-        if not is_margin:
-            after_base = get_currency_balance(base_currency, "spot")
-            filled = max(0.0, round(after_base - before_base, 8)) if order_type == "buy" else max(0.0, round(before_base - after_base, 8))
-
-    get_wallet_summary(force_update=True)
-
-    if filled <= DUST:
-        add_log(f"❌ سفارش {order_id} پر نشد و لغو شد. سرمایه آزاد شد.")
-        return {"success": False, "filled": 0.0, "order_id": order_id, "reason": "unfilled_canceled"}
-
-    add_log(f"✅ سفارش پر شد | مقدار واقعی: {filled}")
-    return {"success": True, "filled": filled, "order_id": order_id, "requested": amount}
-
-# ================= داده بازار و اندیکاتورها =================
 def on_ws_message(ws, message):
     try:
         data = json.loads(message)
         if "push" in data and "pub" in data["push"]:
             pub = data["push"]["pub"]
             if "data" in pub:
-                t = pub["data"]
-                sym = t.get("symbol")
+                t = pub["data"]; sym = t.get("symbol")
                 p = float(t.get("lastTradePrice") or t.get("bestAskPrice") or 0)
-                if sym and p > 0:
-                    live_prices[normalize_symbol(sym)] = p
+                if sym and p > 0: live_prices[normalize_symbol(sym)] = p
     except Exception: pass
 
-def on_ws_close(ws, *a):
-    time.sleep(5); start_ws()
+def on_ws_close(ws, *a): time.sleep(5); start_ws()
 
 def on_ws_open(ws):
     ws.send(json.dumps({"id": 1, "connect": {}}))
-    for i, sym in enumerate(["BTCUSDT","ETHUSDT","SOLUSDT","XRPUSDT","DOGEUSDT","ARBUSDT","AVAXUSDT"]):
+    for i, sym in enumerate(["BTCUSDT","ETHUSDT","SOLUSDT","XRPUSDT","DOGEUSDT","ARBUSDT","AVAXUSDT","ADAUSDT","DOTUSDT","LINKUSDT","TRXUSDT"]):
         ws.send(json.dumps({"id": i+2, "subscribe": {"channel": f"public:ticker-{sym}"}}))
 
 def start_ws():
@@ -522,25 +252,19 @@ def get_ohlc_data(symbol, resolution=60, limit=50):
     except Exception: pass
     return None
 
-def check_market_crash():
-    b = get_ohlc_data("BTCUSDT", 15, 3)
-    if b and len(b['close']) >= 3:
-        drop = (b['close'][-1] - b['close'][-2]) / b['close'][-2] * 100
-        if drop < -2.5: return True
-    return False
+def get_current_price(symbol):
+    norm = normalize_symbol(symbol)
+    if norm in live_prices and live_prices[norm] > 0: return live_prices[norm]
+    o = get_ohlc_data(norm, 5, 2)
+    if o and o['close']: return o['close'][-1]
+    return 0.0
 
+# ================= اندیکاتورها =================
 def calculate_ema(prices, period):
     if len(prices) < period: return None
     m = 2 / (period + 1); ema = sum(prices[:period]) / period
     for p in prices[period:]: ema = (p - ema) * m + ema
     return ema
-
-def calculate_supertrend(high, low, close, period=10, mult=3):
-    if len(close) < period + 1: return None
-    tr = [max(high[i]-low[i], abs(high[i]-close[i-1]), abs(low[i]-close[i-1])) for i in range(1, len(close))]
-    if len(tr) < period: return None
-    atr = sum(tr[-period:]) / period; hl2 = (high[-1] + low[-1]) / 2
-    return 1 if close[-1] > (hl2 - mult * atr) else -1
 
 def calculate_atr(highs, lows, closes, period=14):
     if len(closes) < period + 1: return None
@@ -569,32 +293,145 @@ def calculate_rsi(closes, period=14):
     if al == 0: return 100.0
     return 100 - (100 / (1 + ag / al))
 
+def calculate_supertrend(high, low, close, period=10, mult=3):
+    if len(close) < period + 1: return None
+    tr = [max(high[i]-low[i], abs(high[i]-close[i-1]), abs(low[i]-close[i-1])) for i in range(1, len(close))]
+    if len(tr) < period: return None
+    atr = sum(tr[-period:]) / period; hl2 = (high[-1] + low[-1]) / 2
+    return 1 if close[-1] > (hl2 - mult * atr) else -1
+
+# ================= ساختار، S/R، الگو =================
+def find_pivots(highs, lows, lookback=3):
+    pivots = []
+    n = len(highs)
+    for i in range(lookback, n - lookback):
+        if all(highs[i] >= highs[j] for j in range(i-lookback, i+lookback+1) if j != i):
+            pivots.append((i, highs[i], "high"))
+        if all(lows[i] <= lows[j] for j in range(i-lookback, i+lookback+1) if j != i):
+            pivots.append((i, lows[i], "low"))
+    return pivots
+
+def detect_structure(symbol, resolution=60, limit=100):
+    o = get_ohlc_data(symbol, resolution, limit)
+    if not o or len(o['close']) < 30: return "unknown"
+    pivots = find_pivots(o['high'], o['low'], lookback=3)
+    hp = [p for p in pivots if p[2] == "high"][-2:]
+    lp = [p for p in pivots if p[2] == "low"][-2:]
+    if len(hp) < 2 or len(lp) < 2: return "unknown"
+    hh = hp[-1][1] > hp[-2][1]; hl = lp[-1][1] > lp[-2][1]
+    lh = hp[-1][1] < hp[-2][1]; ll = lp[-1][1] < lp[-2][1]
+    if hh and hl: return "uptrend"
+    if lh and ll: return "downtrend"
+    return "range"
+
+def find_resistance(symbol, current_price, resolution=60, limit=100):
+    o = get_ohlc_data(symbol, resolution, limit)
+    if not o or len(o['close']) < 30: return None
+    pivots = find_pivots(o['high'], o['low'], lookback=3)
+    above = sorted([p[1] for p in pivots if p[2] == "high" and p[1] > current_price])
+    return above[0] if above else None
+
+def detect_candle_pattern(symbol, resolution=15):
+    o = get_ohlc_data(symbol, resolution, 5)
+    if not o or len(o['close']) < 3: return "none"
+    opens, highs, lows, closes = o['open'][:-1], o['high'][:-1], o['low'][:-1], o['close'][:-1]
+    if len(closes) < 2: return "none"
+    o1, h1, l1, c1 = opens[-1], highs[-1], lows[-1], closes[-1]
+    o2, c2 = opens[-2], closes[-2]
+    body1 = abs(c1 - o1); rng1 = h1 - l1
+    if rng1 == 0: return "none"
+    lw = min(c1, o1) - l1
+    if c2 < o2 and c1 > o1 and c1 > o2 and o1 < c2: return "bull_eng"
+    if lw > body1 * 2 and body1 / rng1 < 0.4: return "hammer"
+    if c2 > o2 and c1 < o1 and c1 < o2 and o1 > c2: return "bear_eng"
+    return "none"
+
+def analyze_volume(symbol, resolution=15, period=20):
+    o = get_ohlc_data(symbol, resolution, period + 10)
+    if not o or len(o['volume']) < period: return {"ratio": 1.0}
+    vols = o['volume'][:-1]
+    if len(vols) < period: return {"ratio": 1.0}
+    avg = sum(vols[-period:]) / period
+    return {"ratio": round(vols[-1] / avg if avg > 0 else 1.0, 2)}
+
+# ================= 🆕 رژیم BTC (فقط up مجاز) =================
+def market_regime_btc():
+    o4h = get_ohlc_data("BTCUSDT", 240, 60)
+    if not o4h or len(o4h['close']) < 55: return "unknown"
+    closes = o4h['close']
+    ema50 = calculate_ema(closes, 50)
+    adx = calculate_adx(o4h['high'], o4h['low'], closes, 14)
+    if ema50 is None: return "unknown"
+    if closes[-1] > ema50 and adx > 20: return "up"
+    if closes[-1] < ema50 and adx > 20: return "down"
+    return "range"
+
+# ================= 🆕 فیلتر قدرت نسبی (RS) =================
+def period_return(symbol, lookback_hours=720):
+    """بازده نماد در N ساعت گذشته (بر حسب درصد)."""
+    o = get_ohlc_data(symbol, 60, lookback_hours + 5)
+    if not o or len(o['close']) < 10: return None
+    lookback = min(lookback_hours, len(o['close']) - 1)
+    start = o['close'][-(lookback + 1)]
+    end = o['close'][-1]
+    if start <= 0: return None
+    return (end - start) / start * 100
+
+def rs_filter_pass(symbol):
+    """فیلتر RS: نماد باید از BTC قوی‌تر باشد."""
+    sym_ret = period_return(symbol, RS_LOOKBACK_DAYS * 24)
+    btc_ret = period_return("BTCUSDT", RS_LOOKBACK_DAYS * 24)
+    if sym_ret is None or btc_ret is None: return False, 0, 0
+    return sym_ret > btc_ret * RS_FACTOR, sym_ret, btc_ret
+
 def get_mtf_trend(symbol):
     try:
         d1 = get_ohlc_data(symbol, 1440, 50); h4 = get_ohlc_data(symbol, 240, 50)
         if not d1 or not h4: return "neutral"
         c1, c4 = d1['close'][-1], h4['close'][-1]
-        e50d = calculate_ema(d1['close'], 50); e21h = calculate_ema(h4['close'], 21); e50h = calculate_ema(h4['close'], 50)
-        if e50d and c1 > e50d and e21h and e50h and e21h > e50h and c4 > e50h: return "bullish"
-        if e50d and c1 < e50d and e21h and e50h and e21h < e50h and c4 < e50h: return "bearish"
+        e50d = calculate_ema(d1['close'], 50)
+        e21h = calculate_ema(h4['close'], 21); e50h = calculate_ema(h4['close'], 50)
+        if e50d and c1 > e50d and e21h and e50h and c4 > e21h and e21h > e50h: return "strong_bullish"
+        if e50d and c1 < e50d and e21h and e50h and c4 < e50h and e21h < e50h: return "strong_bearish"
+        if e50d and c1 > e50d: return "bullish"
+        if e50d and c1 < e50d: return "bearish"
     except Exception: pass
     return "neutral"
 
-def get_nobitex_movers():
+def get_spread(symbol):
     try:
-        data = requests.get("https://apiv2.nobitex.ir/market/stats", timeout=8).json().get('stats', {})
-        pairs = []
-        for sym, info in data.items():
-            if sym.endswith('-usdt'):
-                try:
-                    latest = float(info.get('latest') or 0); ch = float(info.get('dayChange') or 0)
-                    vol = float(info.get('volumeDst') or 0)
-                    if latest > 0 and vol > 30000:
-                        pairs.append({"symbol": sym.replace("-usdt", "").upper(), "price": latest, "change": ch, "volume": vol})
-                except Exception: continue
-        pairs.sort(key=lambda x: x['change'], reverse=True)
-        return {"gainers": pairs[:5], "losers": list(reversed(pairs[-5:]))}
-    except Exception: return {"gainers": [], "losers": []}
+        sym = normalize_symbol(symbol).lower().replace("usdt", "")
+        res = requests.get(f"https://apiv2.nobitex.ir/v2/orderbook/{sym.upper()}USDT", timeout=5)
+        if res.status_code == 200 and res.json().get('status') == 'ok':
+            d = res.json()
+            if d.get('bids') and d.get('asks'):
+                bid = float(d['bids'][0][0]); ask = float(d['asks'][0][0])
+                return (ask - bid) / bid * 100
+    except Exception: pass
+    return 5.0
+
+def get_24h_volume_usdt(symbol):
+    try:
+        sym = normalize_symbol(symbol).lower().replace("usdt", "")
+        res = requests.get("https://apiv2.nobitex.ir/market/stats", timeout=8)
+        pair = res.json().get('stats', {}).get(f"{sym}-usdt", {})
+        return float(pair.get('volumeDst') or 0)
+    except Exception: return 0.0
+
+def get_atr_pct(symbol, resolution=60):
+    o = get_ohlc_data(symbol, resolution, 30)
+    if not o or len(o['close']) < 16: return 0.0
+    atr = calculate_atr(o['high'], o['low'], o['close'], 14)
+    if atr is None or o['close'][-1] == 0: return 0.0
+    return atr / o['close'][-1] * 100
+
+def calculate_rr_net(entry, sl, tp1):
+    risk = abs(entry - sl) / entry * 100
+    reward = abs(tp1 - entry) / entry * 100
+    return (reward - FEE_PERCENT * 2) / risk if risk > 0 else 0
+
+# ================= رادار =================
+radar_memory = {}
 
 def perform_pump_dump_scan():
     res = []
@@ -610,11 +447,6 @@ def perform_pump_dump_scan():
             sd = (sum((x-sma)**2 for x in closes[-20:]) / 20) ** 0.5
             bbw = ((sma+2*sd)-(sma-2*sd))/sma*100 if sma > 0 else 0
             rsi = calculate_rsi(closes)
-            o1h = get_ohlc_data(sym, 60, 30)
-            down = False
-            if o1h:
-                e9 = calculate_ema(o1h['close'], 9); e21 = calculate_ema(o1h['close'], 21)
-                if e9 and e21 and e9 < e21: down = True
             status, color, score = "عادی", "#64748B", 0
             if bbw < 3.0:
                 status, color = "در حال جمع شدن انرژی (فشردگی)", "#F59E0B"
@@ -623,46 +455,404 @@ def perform_pump_dump_scan():
                 if rsi > 65 and cur < cur_open:
                     status, color = "هشدار دامپ (فروش نهنگ)", "#EF4444"
                     score = min(100, int(70 + vr*5 + (rsi-65)))
-                elif rsi < 35 and cur > cur_open and not down:
+                elif rsi < 35 and cur > cur_open:
                     status, color = "احتمال پامپ (خرید نهنگ)", "#10B981"
                     score = min(100, int(70 + vr*5 + (35-rsi)))
-                elif rsi < 35 and (cur < cur_open or down):
-                    status, color, score = "ادامه روند نزولی", "#F97316", 50
             res.append({"symbol": sym.replace("USDT",""), "price": cur, "vol_ratio": round(vr,2),
                         "bb_width": round(bbw,2), "rsi": round(rsi,2), "status": status, "score": score, "color": color})
+            radar_memory[sym] = {"status": status, "score": score, "time": time.time()}
         except Exception: pass
     return res
 
-def get_arbitrage_data():
-    try:
-        r = requests.get("https://nobitex-bot-5fs4.onrender.com/scan_arbitrage", timeout=25)
-        return r.json() if r.status_code == 200 else []
-    except Exception: return []
+def pump_dump_auto_loop():
+    time.sleep(20)
+    last_alerts = {}
+    while True:
+        try:
+            for item in perform_pump_dump_scan():
+                if item['score'] >= 85:
+                    sym = item['symbol']
+                    if sym not in last_alerts or time.time() - last_alerts[sym] > 14400:
+                        send_bale(f"رادار: {item['status']} برای {sym} | قیمت: {round(item['price'],4)} | {item['score']}%")
+                        last_alerts[sym] = time.time()
+        except Exception: pass
+        time.sleep(300)
 
-def get_binance_scan():
+# ================= کیف پول =================
+wallet_cache = {"spot": {"usdt": 0.0, "irt": 0.0, "assets": [], "blocked_usdt": 0.0},
+                "margin": {"usdt": 0.0, "irt": 0.0, "assets": []},
+                "last_update": 0.0}
+wallet_lock = threading.Lock()
+
+def fetch_wallets(wallet_type="spot"):
+    if TEST_MODE:
+        if wallet_type == "spot":
+            return [{"currency":"usdt","balance":"1000","activeBalance":"1000"}]
+        return []
+    if not NOBITEX_API_KEY: return []
+    path = "/users/wallets/list"
+    body = json.dumps({"type": wallet_type} if wallet_type else {}, separators=(',', ':'))
+    headers = get_nobitex_headers("POST", path, body)
+    if not headers: return []
     try:
-        r = requests.get("https://nobitex-bot-5fs4.onrender.com/scan_binance", timeout=25)
-        return r.json() if r.status_code == 200 else {"gainers": [], "losers": []}
+        res = requests.post(f"https://apiv2.nobitex.ir{path}", headers=headers, data=body, timeout=8)
+        if res.status_code == 200 and res.json().get('status') == 'ok':
+            return res.json().get('wallets', [])
+    except Exception: pass
+    return []
+
+def parse_balances(wallets):
+    usdt_active = usdt_total = irt = blocked = 0.0
+    for w in wallets:
+        curr = str(w.get('currency', '')).strip().lower()
+        active = float(w.get('activeBalance') or 0.0)
+        total = float(w.get('balance') or 0.0)
+        if curr == 'usdt':
+            usdt_active += active; usdt_total += total if total > 0 else active
+            blocked += max(0.0, total - active)
+        elif curr in ('rls', 'irt'):
+            irt += active if active > 0 else total
+    return round(usdt_active, 4), round(usdt_total, 4), round(irt, 2), round(blocked, 4)
+
+def extract_assets(wallets):
+    assets = []
+    for w in wallets:
+        curr = str(w.get('currency', '')).strip().lower()
+        if curr in ('usdt', 'rls', 'irt'): continue
+        active = float(w.get('activeBalance') or 0.0)
+        total = float(w.get('balance') or 0.0)
+        bal = active if active > 0 else total
+        if bal > DUST: assets.append({"currency": curr.upper(), "balance": round(bal, 8)})
+    assets.sort(key=lambda x: x['balance'], reverse=True)
+    return assets
+
+def get_wallet_summary(force_update=False):
+    global wallet_cache
+    with wallet_lock:
+        now = time.time()
+        if not force_update and (now - wallet_cache["last_update"] < 20):
+            return {"spot": {"usdt": wallet_cache["spot"]["usdt"], "irt": wallet_cache["spot"]["irt"],
+                             "blocked_usdt": wallet_cache["spot"].get("blocked_usdt", 0.0),
+                             "assets": [dict(a) for a in wallet_cache["spot"]["assets"]]},
+                    "margin": {"usdt": wallet_cache["margin"]["usdt"], "irt": wallet_cache["margin"]["irt"],
+                               "assets": [dict(a) for a in wallet_cache["margin"]["assets"]]}}
+        spot_w = fetch_wallets("spot")
+        s_a, s_t, s_irt, s_b = parse_balances(spot_w)
+        s_assets = extract_assets(spot_w)
+        margin_w = fetch_wallets("margin")
+        m_a, m_t, m_irt, _ = parse_balances(margin_w)
+        m_assets = extract_assets(margin_w)
+        wallet_cache["spot"] = {"usdt": s_a, "total_usdt": s_t, "blocked_usdt": s_b, "irt": round(s_irt/10, 0), "assets": s_assets}
+        wallet_cache["margin"] = {"usdt": m_a, "total_usdt": m_t, "irt": round(m_irt/10, 0), "assets": m_assets}
+        wallet_cache["last_update"] = now
+        return {"spot": {"usdt": s_a, "irt": round(s_irt/10, 0), "blocked_usdt": s_b,
+                         "assets": [dict(a) for a in s_assets]},
+                "margin": {"usdt": m_a, "irt": round(m_irt/10, 0), "assets": [dict(a) for a in m_assets]}}
+
+def get_account_balance(force_update=False):
+    if PAPER_TRADE_MODE:
+        # در Paper Trading از موجودی واقعی به عنوان مرجع استفاده می‌کنیم
+        try:
+            return float(get_wallet_summary(force_update)["spot"]["usdt"])
+        except Exception:
+            return 51.48  # fallback
+    return float(get_wallet_summary(force_update)["spot"]["usdt"])
+
+def get_allocated_balance(bot_type):
+    total = get_account_balance(False)
+    if bot_type == "EMA": return total * EMA_ALLOCATION_PERCENT
+    if bot_type == "GRID": return total * GRID_ALLOCATION_PERCENT
+    if bot_type == "ARB": return total * ARB_ALLOCATION_PERCENT
+    return 0.0
+
+def get_currency_balance(currency, wallet_type="spot"):
+    wallets = fetch_wallets(wallet_type)
+    total = 0.0; cur = currency.strip().lower()
+    for w in wallets:
+        if str(w.get('currency', '')).strip().lower() == cur:
+            active = float(w.get('activeBalance') or 0.0)
+            total += active if active > 0 else float(w.get('balance') or 0.0)
+    return round(total, 8)
+
+# ================= سفارشات =================
+def get_open_orders():
+    if TEST_MODE or PAPER_TRADE_MODE or not NOBITEX_API_KEY: return []
+    body = json.dumps({"status": "open"}, separators=(',', ':'))
+    headers = get_nobitex_headers("POST", "/market/orders/list", body)
+    if not headers: return []
+    try:
+        res = requests.post("https://apiv2.nobitex.ir/market/orders/list", headers=headers, data=body, timeout=8)
+        if res.status_code == 200 and res.json().get('status') == 'ok':
+            return res.json().get('orders', [])
+    except Exception: pass
+    return []
+
+def cancel_order_by_id(order_id):
+    if TEST_MODE or PAPER_TRADE_MODE or not order_id: return False
+    for path, payload in [("/market/orders/update-status", {"order_id": order_id, "status": "canceled"}),
+                          ("/market/orders/cancel-batch", {"order_ids": [order_id]})]:
+        body = json.dumps(payload, separators=(',', ':'))
+        headers = get_nobitex_headers("POST", path, body)
+        if not headers: continue
+        try:
+            res = requests.post(f"https://apiv2.nobitex.ir{path}", headers=headers, data=body, timeout=8)
+            if res.status_code == 200 and res.json().get('status') == 'ok': return True
+        except Exception: continue
+    return False
+
+def cancel_open_orders(symbol=None, cancel_all=False):
+    if PAPER_TRADE_MODE or TEST_MODE: return 0
+    orders = get_open_orders()
+    if not orders: return 0
+    canceled = 0
+    target = base_currency_of(symbol) if symbol else None
+    for o in orders:
+        src = str(o.get('srcCurrency', '')).lower(); dst = str(o.get('dstCurrency', '')).lower()
+        if cancel_all or (target and (src == target or dst == target)):
+            if cancel_order_by_id(o.get('id')): canceled += 1
+    if canceled > 0: time.sleep(0.5); get_wallet_summary(force_update=True)
+    return canceled
+
+def execute_nobitex_order(order_type, amount, price=0, is_margin=False, symbol_override=None, is_close=False):
+    """اجرای سفارش — در Paper Mode فقط شبیه‌سازی می‌شود."""
+    state = get_state()
+    symbol = normalize_symbol(symbol_override or state.active_symbol)
+    base_currency = base_currency_of(symbol)
+    amount = float(amount)
+    if amount <= 0: return {"success": False, "filled": 0.0, "reason": "amount<=0"}
+
+    if not is_margin and not PAPER_TRADE_MODE:
+        cancel_open_orders(symbol=symbol)
+    if price <= 0: price = get_current_price(symbol)
+    if price <= 0: return {"success": False, "filled": 0.0, "reason": "no_price"}
+
+    # 🆕 حالت Paper Trading: شبیه‌سازی پر شدن سفارش
+    if PAPER_TRADE_MODE:
+        # شبیه‌سازی اسلیپیج ۰.۲٪ (کمی بدتر از قیمت لحظه‌ای)
+        simulated_price = price * 1.002 if order_type == "buy" else price * 0.998
+        add_log(f"📝 [PAPER] {order_type.upper()} {round(amount, 8)} {base_currency.upper()} @ ${round(simulated_price, 6)}")
+        return {"success": True, "filled": amount, "order_id": 999000, "paper": True, "simulated_price": simulated_price}
+
+    # بررسی موجودی
+    before_base = 0.0
+    if not is_margin:
+        before_base = get_currency_balance(base_currency, "spot")
+        if order_type == "buy":
+            usdt_bal = get_currency_balance("usdt", "spot")
+            max_cost = usdt_bal * 0.98
+            if max_cost < MIN_TRADE_USDT:
+                return {"success": False, "filled": 0.0, "reason": "insufficient_usdt"}
+            if amount * price > max_cost:
+                amount = math.floor((max_cost / price) * 1e6) / 1e6
+        else:
+            if amount > before_base: amount = math.floor(before_base * 1e6) / 1e6
+            if amount <= DUST: return {"success": False, "filled": 0.0, "reason": "no_base"}
+
+    if TEST_MODE:
+        add_log(f"🧪 [TEST] {order_type.upper()} {amount} {base_currency.upper()} @ {price}")
+        return {"success": True, "filled": amount, "order_id": 0}
+
+    if not NOBITEX_API_KEY: return {"success": False, "filled": 0.0, "reason": "no_api"}
+
+    path = "/margin/orders/add" if is_margin else "/market/orders/add"
+    payload = {"type": order_type, "srcCurrency": base_currency, "dstCurrency": "usdt", "amount": str(round(amount, 8))}
+    aggressive = round(price * 1.005, 8) if order_type == "buy" else round(price * 0.995, 8)
+    payload["price"] = str(aggressive); payload["execution"] = "limit"
+    body = json.dumps(payload, separators=(',', ':'))
+    headers = get_nobitex_headers("POST", path, body)
+    if not headers: return {"success": False, "filled": 0.0, "reason": "sign"}
+
+    order_id = None
+    try:
+        res = requests.post(f"https://apiv2.nobitex.ir{path}", headers=headers, data=body, timeout=12)
+        data = res.json() if res.headers.get('content-type', '').startswith('application/json') else {}
+        if data.get('status') == 'ok':
+            order_id = data.get('order', {}).get('id')
+            add_log(f"📤 {order_type.upper()} {base_currency.upper()} ثبت | ID={order_id}")
+        else:
+            return {"success": False, "filled": 0.0, "reason": "rejected"}
+    except Exception as e:
+        return {"success": False, "filled": 0.0, "reason": f"conn:{e}"}
+
+    filled = 0.0
+    for _ in range(4):
+        time.sleep(0.7)
+        if not is_margin:
+            after = get_currency_balance(base_currency, "spot")
+            filled = max(0.0, round(after - before_base, 8)) if order_type == "buy" else max(0.0, round(before_base - after, 8))
+            if filled > DUST: break
+
+    open_orders = get_open_orders()
+    still_open = any(o.get('id') == order_id for o in open_orders) if order_id else False
+    if still_open:
+        add_log(f"⚠️ سفارش {order_id} پر نشد، لغو...")
+        cancel_order_by_id(order_id); time.sleep(0.8)
+        after = get_currency_balance(base_currency, "spot")
+        filled = max(0.0, round(after - before_base, 8)) if order_type == "buy" else max(0.0, round(before_base - after, 8))
+
+    get_wallet_summary(force_update=True)
+    if filled <= DUST: return {"success": False, "filled": 0.0, "order_id": order_id, "reason": "unfilled"}
+    return {"success": True, "filled": filled, "order_id": order_id, "requested": amount}
+
+# ================= 🆕 فیلتر کامل ورود (v7.2.2) =================
+def pre_trade_check_v722(symbol, entry, sl, tp1):
+    """تمام فیلترهای v7.2.2 را چک می‌کند. برمی‌گرداند: (allowed, reasons_list)"""
+    reasons = []
+    sym = normalize_symbol(symbol)
+
+    # ۱. رژیم BTC — فقط up
+    regime = market_regime_btc()
+    if regime != "up":
+        reasons.append(("regime", f"BTC={regime}"))
+
+    # ۲. فیلتر RS
+    ok_rs, sym_ret, btc_ret = rs_filter_pass(sym)
+    if not ok_rs:
+        reasons.append(("rs", f"sym={round(sym_ret or 0,2)}% vs btc={round(btc_ret or 0,2)}%"))
+
+    # ۳. قیمت > EMA200*0.98
+    o = get_ohlc_data(sym, 60, 220)
+    if not o or len(o['close']) < 200:
+        reasons.append(("ema200", "no_data"))
+    else:
+        e200 = calculate_ema(o['close'], 200)
+        if not e200 or o['close'][-1] < e200 * 0.98:
+            reasons.append(("ema200", f"below {round(e200*0.98,6) if e200 else 0}"))
+
+    # ۴. ADX > 20
+    o60 = get_ohlc_data(sym, 60, 60)
+    if o60 and len(o60['close']) > 30:
+        adx = calculate_adx(o60['high'], o60['low'], o60['close'], 14)
+        if adx < 20:
+            reasons.append(("adx", f"{adx:.1f}"))
+
+    # ۵. اسپرد
+    spread = get_spread(sym)
+    if spread > MAX_SPREAD_PCT:
+        reasons.append(("spread", f"{spread:.2f}%"))
+
+    # ۶. نقدشوندگی
+    vol24 = get_24h_volume_usdt(sym)
+    if vol24 < MIN_LIQUIDITY_USDT:
+        reasons.append(("liquidity", f"${vol24:.0f}"))
+
+    # ۷. ATR
+    atr_pct = get_atr_pct(sym, 60)
+    if atr_pct < MIN_ATR_PCT: reasons.append(("atr_low", f"{atr_pct:.2f}%"))
+    if atr_pct > MAX_ATR_PCT: reasons.append(("atr_high", f"{atr_pct:.2f}%"))
+
+    # ۸. R:R خالص
+    rr = calculate_rr_net(entry, sl, tp1)
+    if rr < MIN_RR_NET:
+        reasons.append(("rr", f"{rr:.2f}"))
+
+    # ۹. حجم تأییدی
+    vol_info = analyze_volume(sym, 15, 20)
+    if vol_info["ratio"] < 1.2:
+        reasons.append(("volume", f"{vol_info['ratio']}x"))
+
+    # ۱۰. الگوی کندلی
+    pattern = detect_candle_pattern(sym, 15)
+    if pattern in ("bear_eng",):
+        reasons.append(("candle", pattern))
+
+    # ۱۱. فاصله تا مقاومت
+    cur = get_current_price(sym)
+    if cur > 0:
+        res = find_resistance(sym, cur, 60, 100)
+        if res:
+            room = (res - cur) / cur * 100
+            if room < 1.5:
+                reasons.append(("no_room", f"resistance {room:.2f}%"))
+
+    return len(reasons) == 0, reasons
+
+# ================= Movers Hunter (v7.2.2) =================
+def get_nobitex_movers():
+    try:
+        data = requests.get("https://apiv2.nobitex.ir/market/stats", timeout=8).json().get('stats', {})
+        pairs = []
+        for sym, info in data.items():
+            if sym.endswith('-usdt'):
+                try:
+                    latest = float(info.get('latest') or 0); ch = float(info.get('dayChange') or 0)
+                    vol = float(info.get('volumeDst') or 0)
+                    if latest > 0 and vol > MIN_LIQUIDITY_USDT:
+                        pairs.append({"symbol": sym.replace("-usdt", "").upper(), "price": latest, "change": ch, "volume": vol})
+                except Exception: continue
+        pairs.sort(key=lambda x: x['change'], reverse=True)
+        return {"gainers": pairs[:8], "losers": list(reversed(pairs[-8:]))}
     except Exception: return {"gainers": [], "losers": []}
 
-# ================= سینک امن با کیف پول =================
-def sync_with_exchange():
-    state = get_state()
-    if TEST_MODE: return
-    if state.in_position:
-        sym = normalize_symbol(state.active_symbol)
-        base = base_currency_of(sym)
-        actual = get_currency_balance(base, "spot")
-        if actual <= DUST:
-            canceled = cancel_open_orders(symbol=sym)
-            add_log(f"🔄 SYNC: {base.upper()} در کیف پول نیست. {canceled} سفارش باز لغو شد و پوزیشن ریست شد.")
-            state.in_position = False; state.position_size = 0.0; state.partial_tp_hit = False
-            db.session.commit()
-            get_wallet_summary(force_update=True)
-        elif actual < state.position_size * 0.99:
-            state.position_size = actual; db.session.commit()
+def try_open_movers_position(state, movers_cache):
+    def analyze(sym):
+        try:
+            o = get_ohlc_data(sym, 15, 60)
+            if not o or len(o['close']) < 30: return None
+            closes = o['close'][:-1]
+            if len(closes) < 30: return None
+            cur = get_current_price(sym) or closes[-1]
+            e9 = calculate_ema(closes, 9); e21 = calculate_ema(closes, 21)
+            vol_info = analyze_volume(sym, 15, 20)
+            pattern = detect_candle_pattern(sym, 15)
+            # شرط ورود: پولبک به EMA21/EMA9 در روند صعودی + حجم + کندل تایید
+            if not (e21 <= cur <= e9 * 1.03): return None
+            if vol_info["ratio"] < 1.2: return None
+            last_bull = closes[-1] > o['open'][-2]
+            if not (last_bull or pattern in ("bull_eng", "hammer")): return None
+            return {"price": cur, "ohlc": o}
+        except Exception: return None
 
-# ================= ربات EMA و Movers Hunter =================
+    for g in movers_cache.get("gainers", []):
+        sym = f"{g['symbol']}USDT"
+        a = analyze(sym)
+        if not a: continue
+        cur_price = a["price"]
+        ohlc = a["ohlc"]
+        atr = calculate_atr(ohlc['high'], ohlc['low'], ohlc['close'], 14)
+        if not atr: continue
+        sl = cur_price - atr * SL_ATR_MULT
+        tp1 = cur_price + (cur_price - sl) * TP1_R_MULT
+        res = find_resistance(sym, cur_price, 60, 100)
+        if res and (res - cur_price) < 1.2 * atr: continue
+        allowed, reasons = pre_trade_check_v722(sym, cur_price, sl, tp1)
+        if not allowed:
+            reason_str = " | ".join(f"{r[0]}:{r[1]}" for r in reasons[:4])
+            add_log(f"🛑 Veto {sym}: {reason_str}")
+            continue
+        balance = get_allocated_balance("EMA")
+        if balance < MIN_TRADE_USDT: continue
+        risk_amt = balance * RISK_PER_TRADE_PERCENT
+        sld = cur_price - sl
+        if sld <= 0: continue
+        size = risk_amt / sld
+        max_notional = balance * MAX_NOTIONAL_PERCENT
+        if size * cur_price > max_notional: size = max_notional / cur_price
+        size = math.floor(size * 1e6) / 1e6
+        if size * cur_price < MIN_TRADE_USDT: continue
+        res_order = execute_nobitex_order("buy", size, cur_price, symbol_override=sym)
+        if res_order.get("success") and res_order.get("filled", 0) > DUST:
+            state.active_symbol = sym
+            state.in_position = True
+            state.position_type = "long"
+            state.entry_price = cur_price
+            state.stop_loss = sl
+            state.take_profit = tp1
+            state.position_size = res_order["filled"]
+            state.position_size_initial = res_order["filled"]
+            state.daily_trades_count += 1
+            state.partial_tp_hit = False
+            state.position_open_time = time.time()
+            state.highest_price = cur_price
+            state.partial_pnl_usdt = 0.0
+            state.buy_fee_paid = res_order["filled"] * cur_price * FEE_PERCENT / 100
+            db.session.commit()
+            add_log(f"✅ OPEN {sym} | Entry={round(cur_price,6)} | SL={round(sl,6)} | TP1={round(tp1,6)} | Size={round(size,6)}")
+            send_bale(f"✅ {sym} LONG باز شد | ورود: {round(cur_price,4)} | SL: {round(sl,4)}")
+            return True
+    return False
+
+# ================= ربات اصلی =================
 def bot_logic_loop():
     last_movers_time = 0; movers_cache = {"gainers": [], "losers": []}
     last_log_time = 0; last_sync = 0
@@ -673,194 +863,135 @@ def bot_logic_loop():
                 today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                 if state.last_reset_date != today:
                     state.daily_pnl_percent = 0.0; state.consecutive_losses = 0; state.daily_trades_count = 0
-                    state.last_reset_date = today; db.session.commit(); add_log("Daily PnL Reset.")
+                    state.last_reset_date = today; db.session.commit()
+                    add_log("Daily Reset.")
 
                 if state.daily_pnl_percent <= DAILY_DRAWDOWN_LIMIT or state.consecutive_losses >= MAX_CONSECUTIVE_LOSSES:
                     if state.is_active:
                         state.is_active = False; db.session.commit()
-                        add_log("🚨 GLOBAL CIRCUIT BREAKER! EMA stopped.")
-                        send_bale("🚨 ترمز اضطراری فعال شد.")
+                        add_log("🚨 CIRCUIT BREAKER!")
+                        send_bale("🚨 ترمز اضطراری!")
+                        continue
 
-                if not state.is_active:
-                    time.sleep(5); continue
-                if state.daily_trades_count >= MAX_DAILY_TRADES:
-                    time.sleep(30); continue
+                if not state.is_active: time.sleep(5); continue
+                if state.daily_trades_count >= MAX_DAILY_TRADES: time.sleep(30); continue
                 if time.time() - state.last_trade_time < 600 and state.consecutive_losses > 0:
                     time.sleep(10); continue
 
-                # سینک دوره‌ای پوزیشن با کیف پول
-                if state.in_position and time.time() - last_sync > 25:
+                # اگر position_open_time صفر بود (پوزیشن دستی seed شده)، ست کن
+                if state.in_position and state.position_open_time == 0:
+                    state.position_open_time = time.time()
+                    if state.position_size_initial == 0:
+                        state.position_size_initial = state.position_size
+                    if state.highest_price == 0:
+                        state.highest_price = state.entry_price
+                    db.session.commit()
+                    add_log(f"🔧 Seed: position_open_time set for {state.active_symbol}")
+
+                # سینک با کیف پول (فقط در حالت واقعی)
+                if state.in_position and not PAPER_TRADE_MODE and time.time() - last_sync > 25:
                     sym = normalize_symbol(state.active_symbol)
                     base = base_currency_of(sym)
                     actual = get_currency_balance(base, "spot")
                     if actual <= DUST:
-                        canceled = cancel_open_orders(symbol=sym)
-                        add_log(f"🔄 SYNC: {base.upper()} در کیف پول نیست. {canceled} سفارش باز لغو شد. ریست پوزیشن.")
-                        state.in_position = False; state.position_size = 0.0; state.partial_tp_hit = False
+                        cancel_open_orders(symbol=sym)
+                        add_log(f"🔄 SYNC: {base.upper()} نیست، ریست.")
+                        state.in_position = False; state.position_size = 0.0
+                        state.position_size_initial = 0.0; state.partial_tp_hit = False
+                        state.position_open_time = 0.0; state.highest_price = 0.0
+                        state.partial_pnl_usdt = 0.0; state.buy_fee_paid = 0.0
                         db.session.commit()
-                        get_wallet_summary(force_update=True)
                     elif actual < state.position_size * 0.99:
                         state.position_size = actual; db.session.commit()
                     last_sync = time.time()
 
-                # اگر USDT قفل شده باشد و موجودی آزاد کم باشد، سفارشات باز قدیمی را لغو کن
-                summary = get_wallet_summary(force_update=False)
-                if summary["spot"].get("blocked_usdt", 0.0) > 1.0 and summary["spot"]["usdt"] < MIN_TRADE_USDT:
-                    canceled = cancel_open_orders(cancel_all=True)
-                    if canceled > 0:
-                        add_log(f"🧹 {canceled} سفارش باز قفل‌کننده USDT لغو شد.")
-                        get_wallet_summary(force_update=True)
-
-                # ۱. شکارچی بازار
+                # Movers Hunter
                 if state.active_strategy == "movers_hunter" and not state.in_position:
-                    if check_market_crash():
-                        if time.time() - last_log_time > 60:
-                            add_log("🛑 Market crash detected. Skip Movers.")
-                            last_log_time = time.time()
-                        time.sleep(15); continue
                     if time.time() - last_movers_time > 180:
                         movers_cache = get_nobitex_movers(); last_movers_time = time.time()
-
-                    def analyze(sym, is_gainer):
-                        try:
-                            o = get_ohlc_data(sym, 15, 50)
-                            if not o or len(o['close']) < 30: return None
-                            closes, vols = o['close'], o['volume']
-                            cur = live_prices.get(sym, closes[-1])
-                            rsi = calculate_rsi(closes)
-                            e9 = calculate_ema(closes, 9); e21 = calculate_ema(closes, 21)
-                            avg = sum(vols[-20:]) / 20 if sum(vols[-20:]) > 0 else 1
-                            vr = vols[-1] / avg if avg > 0 else 1
-                            if is_gainer:
-                                if 40 < rsi < 58 and e21 and e9 and cur > e21 and cur > e9 and vr > 1.1:
-                                    return {"rsi": rsi, "price": cur, "ohlc": o, "reason": "Pullback Uptrend"}
-                            else:
-                                if rsi < 35 and e9 and closes[-1] > e9 and closes[-2] <= e9 and vr > 1.3:
-                                    return {"rsi": rsi, "price": cur, "ohlc": o, "reason": "Reversal Confirmed"}
-                        except Exception: return None
-
-                    best = None; sel = None
-                    for g in movers_cache.get("gainers", []):
-                        sym = f"{g['symbol']}USDT"
-                        a = analyze(sym, True)
-                        if a: best, sel = sym, a; break
-                    if not best:
-                        for l in movers_cache.get("losers", []):
-                            sym = f"{l['symbol']}USDT"
-                            a = analyze(sym, False)
-                            if a: best, sel = sym, a; break
-
-                    if best and sel:
-                        cur_price = live_prices.get(best, sel['price'])
-                        balance = get_allocated_balance("EMA")
-                        atr = calculate_atr(sel['ohlc']['high'], sel['ohlc']['low'], sel['ohlc']['close'], 14)
-                        if atr and balance >= MIN_TRADE_USDT:
-                            sl = cur_price - atr * 2.5
-                            risk_amt = balance * RISK_PER_TRADE_PERCENT
-                            size = risk_amt / abs(cur_price - sl) if abs(cur_price - sl) > 0 else 0
-                            size = math.floor(size * 1e6) / 1e6
-                            # محدود کردن حجم به کل موجودی آزاد USDT
-                            avail_usdt = get_account_balance(False)
-                            if size * cur_price > avail_usdt * 0.95:
-                                size = math.floor((avail_usdt * 0.95 / cur_price) * 1e6) / 1e6
-                            if size * cur_price >= MIN_TRADE_USDT:
-                                res = execute_nobitex_order("buy", size, cur_price, symbol_override=best)
-                                if res.get("success") and res.get("filled", 0) > DUST:
-                                    state.active_symbol = best
-                                    state.in_position = True; state.position_type = "long"
-                                    state.entry_price = cur_price; state.stop_loss = sl
-                                    state.take_profit = cur_price + atr * 3.0
-                                    state.position_size = res["filled"]
-                                    state.daily_trades_count += 1; state.partial_tp_hit = False
-                                    db.session.commit()
-                                    add_log(f"🚀 Movers LONG {best} | Filled: {res['filled']}")
-                                    send_bale(f"🚀 Movers LONG {best} باز شد.")
-                                else:
-                                    if time.time() - last_log_time > 60:
-                                        add_log(f"⏸ Movers order failed on {best}: {res.get('reason')}")
-                                        last_log_time = time.time()
-                            elif time.time() - last_log_time > 60:
-                                add_log(f"⏸ Movers signal on {best} but size ${round(size*cur_price,2)} < min.")
-                                last_log_time = time.time()
+                    if not try_open_movers_position(state, movers_cache):
+                        if time.time() - last_log_time > 120:
+                            add_log("🔎 Movers: هیچ نماد واجد شرایطی یافت نشد.")
+                            last_log_time = time.time()
                     time.sleep(5); continue
 
-                # ۲. EMA / استراتژی روندی
+                # استراتژی روی نماد ثابت
                 current_symbol = state.active_symbol
-                o = get_ohlc_data(current_symbol, 60, 60)
-                if not o or len(o['close']) < 30:
-                    time.sleep(5); continue
-                closes, highs, lows = o['close'], o['high'], o['low']
-                cur_price = live_prices.get(current_symbol, closes[-1])
+                o = get_ohlc_data(current_symbol, 60, 220)  # 220 برای EMA200
+                if not o or len(o['close']) < 100: time.sleep(5); continue
+                closes, highs, lows, opens, vols = o['close'], o['high'], o['low'], o['open'], o['volume']
+                cur_price = get_current_price(current_symbol) or closes[-1]
 
                 if not state.in_position:
-                    if check_market_crash():
-                        if time.time() - last_log_time > 60:
-                            add_log("🛑 Market crash filter.")
-                            last_log_time = time.time()
-                        time.sleep(10); continue
-
-                    atr = calculate_atr(highs, lows, closes, 14)
                     adx = calculate_adx(highs, lows, closes, 14)
                     if adx < 20:
                         if time.time() - last_log_time > 60:
-                            add_log(f"⏸ {current_symbol} ADX weak ({adx:.1f}).")
+                            add_log(f"⏸ {current_symbol} ADX weak ({adx:.1f})")
                             last_log_time = time.time()
                         time.sleep(10); continue
 
-                    signal = None; strategy = state.active_strategy
-                    if strategy == "ema":
-                        e9 = calculate_ema(closes, 9); e21 = calculate_ema(closes, 21); st = calculate_supertrend(highs, lows, closes)
+                    signal = None
+                    if state.active_strategy == "ema":
+                        e9 = calculate_ema(closes, 9); e21 = calculate_ema(closes, 21)
+                        st = calculate_supertrend(highs, lows, closes)
                         if e9 and e21 and st:
                             if e9 > e21 and st == 1: signal = "long"
-                            elif e9 < e21 and st == -1: signal = "short"
-                    elif strategy == "macd":
-                        e12 = calculate_ema(closes, 12); e26 = calculate_ema(closes, 26)
-                        if e12 and e26:
-                            macd = e12 - e26; sig = macd * 0.9
-                            signal = "long" if macd > sig else "short"
-                    elif strategy == "dip_hunter":
+                    elif state.active_strategy == "dip_hunter":
                         if calculate_rsi(closes) < 32: signal = "long"
 
-                    if signal == "short" and not ALLOW_SPOT_SHORT:
-                        if time.time() - last_log_time > 60:
-                            add_log(f"⏸ Short ignored on {current_symbol} (Spot).")
-                            last_log_time = time.time()
-                        signal = None
-
-                    if signal and atr:
-                        mtf = get_mtf_trend(current_symbol)
-                        if (signal == "long" and "bearish" in mtf) or (signal == "short" and "bullish" in mtf):
+                    if signal == "long":
+                        # 🆕 شرط پولبک v7.2.2: EMA21 <= price <= EMA9*1.03
+                        e9 = calculate_ema(closes, 9); e21 = calculate_ema(closes, 21)
+                        if not (e21 and e9 and e21 <= cur_price <= e9 * 1.03):
                             if time.time() - last_log_time > 60:
-                                add_log(f"⏸ MTF {mtf} rejects {signal.upper()}.")
+                                add_log(f"⏸ {current_symbol} not in pullback zone")
                                 last_log_time = time.time()
                             time.sleep(10); continue
 
-                        balance = get_allocated_balance("EMA")
-                        if balance < MIN_TRADE_USDT:
-                            if time.time() - last_log_time > 60:
-                                add_log(f"❌ موجودی کافی نیست (${round(balance,2)}).")
-                                last_log_time = time.time()
-                            time.sleep(20); continue
+                        atr = calculate_atr(highs, lows, closes, 14)
+                        if not atr: time.sleep(10); continue
 
-                        if signal == "long":
-                            sl = cur_price - atr * 2.2
+                        # SL = 1.5 ATR، TP1 = 1.5R
+                        sl = cur_price - atr * SL_ATR_MULT
+                        tp1 = cur_price + (cur_price - sl) * TP1_R_MULT
+                        res = find_resistance(current_symbol, cur_price, 60, 100)
+                        if res and (res - cur_price) < 1.2 * atr:
+                            if time.time() - last_log_time > 60:
+                                add_log(f"⏸ {current_symbol} resistance too close")
+                                last_log_time = time.time()
+                            time.sleep(10); continue
+
+                        # گیت کامل v7.2.2
+                        allowed, reasons = pre_trade_check_v722(current_symbol, cur_price, sl, tp1)
+                        if not allowed:
+                            reason_str = " | ".join(f"{r[0]}:{r[1]}" for r in reasons[:4])
+                            if time.time() - last_log_time > 60:
+                                add_log(f"🛑 Veto {current_symbol}: {reason_str}")
+                                last_log_time = time.time()
+                        else:
+                            balance = get_allocated_balance("EMA")
                             risk_amt = balance * RISK_PER_TRADE_PERCENT
-                            size = risk_amt / abs(cur_price - sl) if abs(cur_price - sl) > 0 else 0
+                            sld = cur_price - sl
+                            if sld <= 0: continue
+                            size = risk_amt / sld
+                            max_notional = balance * MAX_NOTIONAL_PERCENT
+                            if size * cur_price > max_notional: size = max_notional / cur_price
                             size = math.floor(size * 1e6) / 1e6
-                            avail = get_account_balance(False)
-                            if size * cur_price > avail * 0.95:
-                                size = math.floor((avail * 0.95 / cur_price) * 1e6) / 1e6
                             if size * cur_price >= MIN_TRADE_USDT:
-                                res = execute_nobitex_order("buy", size, cur_price, symbol_override=current_symbol)
-                                if res.get("success") and res.get("filled", 0) > DUST:
+                                res_order = execute_nobitex_order("buy", size, cur_price, symbol_override=current_symbol)
+                                if res_order.get("success") and res_order.get("filled", 0) > DUST:
                                     state.in_position = True; state.position_type = "long"
                                     state.entry_price = cur_price; state.stop_loss = sl
-                                    state.take_profit = cur_price + atr * 3.0
-                                    state.position_size = res["filled"]
+                                    state.take_profit = tp1; state.position_size = res_order["filled"]
+                                    state.position_size_initial = res_order["filled"]
                                     state.daily_trades_count += 1; state.partial_tp_hit = False
+                                    state.position_open_time = time.time()
+                                    state.highest_price = cur_price
+                                    state.partial_pnl_usdt = 0.0
+                                    state.buy_fee_paid = res_order["filled"] * cur_price * FEE_PERCENT / 100
                                     db.session.commit()
-                                    add_log(f"LONG {current_symbol} | Filled: {res['filled']}")
-                                    send_bale(f"LONG {current_symbol} باز شد.")
+                                    add_log(f"✅ OPEN {current_symbol} | Entry={round(cur_price,6)} | SL={round(sl,6)} | TP1={round(tp1,6)}")
+                                    send_bale(f"✅ {current_symbol} LONG باز شد")
                     else:
                         if time.time() - last_log_time > 60:
                             add_log(f"🔎 Analyzing {current_symbol}... Waiting signal.")
@@ -869,58 +1000,96 @@ def bot_logic_loop():
                 else:
                     # مدیریت پوزیشن باز
                     atr = calculate_atr(highs, lows, closes, 14) or (cur_price * 0.01)
-                    if state.position_type == "long":
-                        if cur_price >= state.take_profit and not state.partial_tp_hit:
-                            half = math.floor((state.position_size / 2) * 1e6) / 1e6
-                            if half * cur_price >= MIN_TRADE_USDT:
-                                res = execute_nobitex_order("sell", half, cur_price, symbol_override=current_symbol)
-                                if res.get("success"):
-                                    sold = res.get("filled", half)
-                                    state.position_size = max(0.0, state.position_size - sold)
-                                    state.stop_loss = state.entry_price
-                                    state.partial_tp_hit = True
-                                    if state.position_size <= DUST:
-                                        state.in_position = False; state.partial_tp_hit = False
-                                    else:
-                                        state.take_profit = cur_price + atr * 3.0
-                                    db.session.commit()
-                                    add_log(f"💰 PARTIAL TP: فروش {sold} از {current_symbol}")
-                                    send_bale(f"💰 سود پله‌ای {current_symbol}: ۵۰٪ فروخته شد.")
-                        if cur_price > state.entry_price + atr * 1.5:
-                            new_sl = cur_price - atr * 2.2
-                            if new_sl > state.stop_loss:
-                                state.stop_loss = new_sl; db.session.commit()
+                    if cur_price > state.highest_price:
+                        state.highest_price = cur_price
+                        db.session.commit()
 
-                        if cur_price <= state.stop_loss:
-                            res = execute_nobitex_order("sell", state.position_size, cur_price, symbol_override=current_symbol, is_close=True)
-                            if res.get("success"):
-                                sold = res.get("filled", state.position_size)
-                                remaining = max(0.0, state.position_size - sold)
-                                if remaining <= DUST:
-                                    raw = ((cur_price - state.entry_price) / state.entry_price) * 100
-                                    pnl = raw - FEE_PERCENT
+                    # TP1: فروش ۳۰٪ + SL به entry + 0.5 ATR
+                    if cur_price >= state.take_profit and not state.partial_tp_hit:
+                        portion = state.position_size_initial * TP1_SELL_PCT
+                        res_order = execute_nobitex_order("sell", portion, cur_price, symbol_override=current_symbol)
+                        if res_order.get("success"):
+                            sold = res_order.get("filled", portion)
+                            pnl_partial = sold * (cur_price - state.entry_price) - sold * cur_price * FEE_PERCENT / 100
+                            state.partial_pnl_usdt += pnl_partial
+                            state.position_size = max(0.0, state.position_size - sold)
+                            state.stop_loss = max(state.stop_loss, state.entry_price + atr * BE_ATR_MULT)
+                            state.partial_tp_hit = True
+                            if state.position_size <= DUST:
+                                state.in_position = False; state.partial_tp_hit = False
+                                state.position_open_time = 0.0; state.highest_price = 0.0
+                            db.session.commit()
+                            add_log(f"💰 PARTIAL TP1: فروش {round(sold,6)} از {current_symbol} | SL→{round(state.stop_loss,6)}")
+                            send_bale(f"💰 سود پله‌ای {current_symbol}: ۳۰٪ فروخته شد")
+
+                    # تریلینگ استاپ ۲.۵ ATR (فقط بعد از TP1)
+                    if state.partial_tp_hit:
+                        trail_sl = state.highest_price - atr * TRAIL_ATR_MULT
+                        be_sl = state.entry_price + atr * BE_ATR_MULT
+                        new_sl = max(trail_sl, be_sl)
+                        if new_sl > state.stop_loss:
+                            state.stop_loss = new_sl
+                            db.session.commit()
+
+                    # SL hit
+                    if cur_price <= state.stop_loss:
+                        res_order = execute_nobitex_order("sell", state.position_size, cur_price, symbol_override=current_symbol, is_close=True)
+                        if res_order.get("success"):
+                            sold = res_order.get("filled", state.position_size)
+                            rem = max(0.0, state.position_size - sold)
+                            # محاسبه سود/ضرر کل پوزیشن
+                            pnl_rem = sold * (cur_price - state.entry_price) - sold * cur_price * FEE_PERCENT / 100
+                            total_pnl = state.partial_pnl_usdt + pnl_rem - state.buy_fee_paid
+                            total_pct = total_pnl / (state.position_size_initial * state.entry_price) * 100 if state.position_size_initial > 0 else 0
+                            if rem <= DUST:
+                                db.session.add(TradeHistory(symbol=current_symbol, trade_type="long",
+                                    entry_price=state.entry_price, exit_price=cur_price, pnl_percent=total_pct,
+                                    date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                                    bot_name="EMA", strategy_name=state.active_strategy,
+                                    is_paper=PAPER_TRADE_MODE))
+                                state.in_position = False; state.position_size = 0.0; state.position_size_initial = 0.0
+                                state.partial_tp_hit = False; state.position_open_time = 0.0; state.highest_price = 0.0
+                                state.partial_pnl_usdt = 0.0; state.buy_fee_paid = 0.0
+                                state.daily_pnl_percent += total_pct
+                                if total_pct < 0: state.consecutive_losses += 1; state.last_trade_time = time.time()
+                                else: state.consecutive_losses = 0
+                                db.session.commit()
+                                add_log(f"🔴 بسته | PnL: {round(total_pct,2)}% | {('TP1+Trail' if state.partial_tp_hit else 'SL')}")
+                                send_bale(f"پوزیشن {current_symbol} بسته شد | PnL: {round(total_pct,2)}%")
+                            else:
+                                state.position_size = rem; db.session.commit()
+
+                    # Time Stop
+                    if not state.partial_tp_hit and state.position_open_time > 0:
+                        elapsed = (time.time() - state.position_open_time) / 3600
+                        if elapsed >= TIME_STOP_HOURS:
+                            gain_pct = (cur_price - state.entry_price) / state.entry_price * 100
+                            sl_pct = (state.entry_price - state.stop_loss) / state.entry_price * 100
+                            if gain_pct < sl_pct * 0.5:
+                                add_log(f"⏰ TIME STOP {current_symbol}: {elapsed:.1f}h")
+                                res_order = execute_nobitex_order("sell", state.position_size, cur_price, symbol_override=current_symbol, is_close=True)
+                                if res_order.get("success"):
+                                    pnl_rem = state.position_size * (cur_price - state.entry_price) - state.position_size * cur_price * FEE_PERCENT / 100
+                                    total_pnl = state.partial_pnl_usdt + pnl_rem - state.buy_fee_paid
+                                    total_pct = total_pnl / (state.position_size_initial * state.entry_price) * 100 if state.position_size_initial > 0 else 0
                                     db.session.add(TradeHistory(symbol=current_symbol, trade_type="long",
-                                                               entry_price=state.entry_price, exit_price=cur_price,
-                                                               pnl_percent=pnl,
-                                                               date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
-                                                               bot_name="EMA"))
-                                    state.in_position = False; state.position_size = 0.0; state.partial_tp_hit = False
-                                    state.daily_pnl_percent += pnl
-                                    if pnl < 0:
-                                        state.consecutive_losses += 1; state.last_trade_time = time.time()
-                                    else:
-                                        state.consecutive_losses = 0
+                                        entry_price=state.entry_price, exit_price=cur_price, pnl_percent=total_pct,
+                                        date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                                        bot_name="EMA", strategy_name=state.active_strategy,
+                                        is_paper=PAPER_TRADE_MODE))
+                                    state.in_position = False; state.position_size = 0.0; state.position_size_initial = 0.0
+                                    state.partial_tp_hit = False; state.position_open_time = 0.0; state.highest_price = 0.0
+                                    state.partial_pnl_usdt = 0.0; state.buy_fee_paid = 0.0
+                                    state.daily_pnl_percent += total_pct
+                                    if total_pct < 0: state.consecutive_losses += 1; state.last_trade_time = time.time()
+                                    else: state.consecutive_losses = 0
                                     db.session.commit()
-                                    add_log(f"🔴 بسته شد | PnL: {round(pnl,2)}%")
-                                    send_bale(f"پوزیشن {current_symbol} بسته شد | PnL: {round(pnl,2)}%")
-                                else:
-                                    state.position_size = remaining; db.session.commit()
-                                    add_log(f"⚠️ فروش ناقص؛ باقی‌مانده: {remaining}")
+                                    add_log(f"⏰ بسته | PnL: {round(total_pct,2)}%")
             except Exception as e:
                 add_log(f"Loop Error: {e}"); db.session.rollback()
         time.sleep(3)
 
-# ================= گرید و آربیتراژ =================
+# ================= گرید و آربیتراژ (ساده‌شده) =================
 def grid_logic_loop():
     time.sleep(10)
     while True:
@@ -930,33 +1099,22 @@ def grid_logic_loop():
                 if state and state.is_active and state.upper_price > 0 and state.lower_price > 0:
                     o = get_ohlc_data(state.symbol, 5, 2)
                     if o and o['close']:
-                        cur = live_prices.get(normalize_symbol(state.symbol), o['close'][-1])
+                        cur = get_current_price(state.symbol) or o['close'][-1]
                         if cur <= state.lower_price * 0.95:
-                            add_grid_log("🚨 HARD STOP LOSS GRID! Stopping.")
                             state.is_active = False; db.session.commit()
-                            send_bale("🚨 ربات گرید متوقف شد.")
+                            send_bale("🚨 Grid HARD STOP")
                             continue
                         alloc = get_allocated_balance("GRID")
                         if alloc < MIN_TRADE_USDT: time.sleep(20); continue
                         order_size = (alloc * 0.5) / cur
                         if cur <= state.lower_price:
-                            res = execute_nobitex_order("buy", order_size, cur, symbol_override=state.symbol)
-                            if res.get("success"):
-                                add_grid_log(f"🟢 GRID BUY {state.symbol} @ {round(cur,4)}")
+                            if execute_nobitex_order("buy", order_size, cur, symbol_override=state.symbol).get("success"):
                                 db.session.add(TradeHistory(symbol=state.symbol, trade_type="grid_buy",
-                                                           entry_price=cur, exit_price=cur, pnl_percent=0,
-                                                           date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
-                                                           bot_name="GRID")); db.session.commit()
-                        elif cur >= state.upper_price:
-                            res = execute_nobitex_order("sell", order_size, cur, symbol_override=state.symbol)
-                            if res.get("success"):
-                                add_grid_log(f"🔴 GRID SELL {state.symbol} @ {round(cur,4)}")
-                                db.session.add(TradeHistory(symbol=state.symbol, trade_type="grid_sell",
-                                                           entry_price=cur, exit_price=cur, pnl_percent=0,
-                                                           date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
-                                                           bot_name="GRID")); db.session.commit()
-            except Exception as e:
-                print(f"Grid err: {e}", flush=True); db.session.rollback()
+                                    entry_price=cur, exit_price=cur, pnl_percent=0,
+                                    date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                                    bot_name="GRID", strategy_name="grid", is_paper=PAPER_TRADE_MODE))
+                                db.session.commit()
+            except Exception: db.session.rollback()
         time.sleep(5)
 
 def arb_bot_logic_loop():
@@ -966,91 +1124,38 @@ def arb_bot_logic_loop():
             try:
                 state = ArbBotState.query.first()
                 if state and state.is_active:
-                    arb = get_arbitrage_data()
+                    try:
+                        arb = requests.get("https://nobitex-bot-5fs4.onrender.com/scan_arbitrage", timeout=25).json()
+                    except Exception: arb = []
                     if not arb: time.sleep(60); continue
                     alloc = get_allocated_balance("ARB")
                     if alloc < MIN_TRADE_USDT: time.sleep(60); continue
-                    if not state.in_position:
-                        opp = arb[0]
-                        sym = normalize_symbol(opp['symbol'])
-                        size = (alloc * 0.5) / opp['nobitex_price']
-                        if opp['spread'] >= 2.5:
-                            res = execute_nobitex_order("sell", size, opp['nobitex_price'], is_margin=True, symbol_override=sym)
-                            if res.get("success"):
-                                state.in_position = True; state.position_type = "short"
-                                state.symbol = opp['symbol']; state.entry_spread = opp['spread']
-                                state.entry_nobitex_price = opp['nobitex_price']
-                                state.stop_loss_price = opp['nobitex_price'] * 1.05
-                                db.session.commit()
-                        elif opp['spread'] <= -2.5:
-                            res = execute_nobitex_order("buy", size, opp['nobitex_price'], is_margin=True, symbol_override=sym)
-                            if res.get("success"):
-                                state.in_position = True; state.position_type = "long"
-                                state.symbol = opp['symbol']; state.entry_spread = opp['spread']
-                                state.entry_nobitex_price = opp['nobitex_price']
-                                state.stop_loss_price = opp['nobitex_price'] * 0.95
-                                db.session.commit()
-            except Exception as e:
-                print(f"Arb err: {e}", flush=True); db.session.rollback()
+                    opp = arb[0]
+                    sym = normalize_symbol(opp['symbol'])
+                    size = (alloc * 0.5) / opp['nobitex_price']
+                    if opp['spread'] >= 2.5 and not PAPER_TRADE_MODE:
+                        # آربیتراژ فقط در حالت واقعی (شورت مارجین در Paper شبیه‌سازی نمی‌شود)
+                        res = execute_nobitex_order("sell", size, opp['nobitex_price'], is_margin=True, symbol_override=sym)
+                        if res.get("success"):
+                            state.in_position = True; state.position_type = "short"
+                            state.symbol = opp['symbol']; state.entry_spread = opp['spread']
+                            db.session.commit()
+            except Exception: db.session.rollback()
         time.sleep(30)
-
-# ================= اسکنر و گزارش =================
-last_alerts = {}
-def pump_dump_auto_loop():
-    time.sleep(20)
-    while True:
-        try:
-            for item in perform_pump_dump_scan():
-                if item['score'] >= 85:
-                    sym = item['symbol']
-                    if sym not in last_alerts or time.time() - last_alerts[sym] > 14400:
-                        send_bale(f"رادار پامپ/دامپ: {item['status']} برای {sym} | قیمت: {round(item['price'],4)} | احتمال: {item['score']}%")
-                        last_alerts[sym] = time.time()
-        except Exception: pass
-        time.sleep(300)
-
-last_arb_alerts = {}
-def arbitrage_alert_loop():
-    time.sleep(15)
-    while True:
-        try:
-            for item in get_arbitrage_data():
-                if abs(item.get('spread', 0)) >= 2.0:
-                    sym = item['symbol']
-                    if sym not in last_arb_alerts or time.time() - last_arb_alerts[sym] > 7200:
-                        send_bale(f"🚨 آربیتراژ: {sym} | اختلاف: {item['spread']}%")
-                        last_arb_alerts[sym] = time.time()
-        except Exception: pass
-        time.sleep(600)
-
-last_report_date = ""
-def daily_report_loop():
-    global last_report_date
-    time.sleep(30)
-    while True:
-        try:
-            now = datetime.now(); today = now.strftime("%Y-%m-%d")
-            if now.strftime("%H:%M") == "23:59" and last_report_date != today:
-                with app.app_context():
-                    state = get_state(); grid = GridState.query.first(); arb = ArbBotState.query.first()
-                    total = TradeHistory.query.count()
-                    wins = TradeHistory.query.filter(TradeHistory.pnl_percent > 0).count()
-                    wr = round(wins/total*100,1) if total else 0
-                    send_bale(f"📊 گزارش روزانه ({today})\nEMA: {'فعال' if state.is_active else 'خاموش'} | پوزیشن: {'باز' if state.in_position else 'بسته'}\nگرید: {'فعال' if grid.is_active else 'خاموش'} | آربیتراژ: {'فعال' if arb.is_active else 'خاموش'}\nکل معاملات: {total} | نرخ برد: {wr}% | PnL امروز: {round(state.daily_pnl_percent,2)}%")
-                    last_report_date = today
-        except Exception: pass
-        time.sleep(60)
 
 # ================= API Routes =================
 @app.route('/status', methods=['GET'])
 def get_status():
     s = get_state()
-    return jsonify({"is_active": s.is_active, "in_position": s.in_position, "position_type": s.position_type,
-                    "entry_price": s.entry_price, "stop_loss": s.stop_loss, "take_profit": s.take_profit,
-                    "position_size": s.position_size, "active_symbol": s.active_symbol,
-                    "active_strategy": s.active_strategy, "daily_pnl": round(s.daily_pnl_percent, 2),
-                    "consecutive_losses": s.consecutive_losses,
-                    "logs": s.logs.split('\n') if s.logs else []})
+    return jsonify({
+        "is_active": s.is_active, "in_position": s.in_position, "position_type": s.position_type,
+        "entry_price": s.entry_price, "stop_loss": s.stop_loss, "take_profit": s.take_profit,
+        "position_size": s.position_size, "active_symbol": s.active_symbol,
+        "active_strategy": s.active_strategy, "daily_pnl": round(s.daily_pnl_percent, 2),
+        "consecutive_losses": s.consecutive_losses,
+        "paper_mode": PAPER_TRADE_MODE,
+        "logs": s.logs.split('\n') if s.logs else []
+    })
 
 @app.route('/wallet_balance', methods=['GET'])
 def wallet_balance():
@@ -1061,10 +1166,19 @@ def wallet_details():
     force = request.args.get('force', '0') == '1'
     return jsonify(get_wallet_summary(force_update=force))
 
+@app.route('/market_regime', methods=['GET'])
+def api_market_regime():
+    return jsonify({"regime": market_regime_btc(), "paper_mode": PAPER_TRADE_MODE})
+
+@app.route('/rs_check/<symbol>', methods=['GET'])
+def api_rs_check(symbol):
+    ok, sym_ret, btc_ret = rs_filter_pass(normalize_symbol(symbol))
+    return jsonify({"symbol": symbol, "rs_pass": ok, "sym_return": sym_ret, "btc_return": btc_ret})
+
 @app.route('/cancel_open_orders', methods=['POST'])
 def api_cancel_open_orders():
-    canceled = cancel_open_orders(cancel_all=True)
-    return jsonify({"status": "success", "canceled": canceled, "message": f"{canceled} سفارش باز لغو شد."})
+    c = cancel_open_orders(cancel_all=True)
+    return jsonify({"status": "success", "canceled": c})
 
 @app.route('/journal', methods=['GET'])
 def get_journal():
@@ -1074,12 +1188,15 @@ def get_journal():
     gl = abs(q.filter(TradeHistory.pnl_percent < 0).with_entities(func.sum(TradeHistory.pnl_percent)).scalar() or 0)
     total = q.count(); wins = q.filter(TradeHistory.pnl_percent > 0).count()
     tp = q.order_by(TradeHistory.id.desc()).paginate(page=page, per_page=20, error_out=False)
-    return jsonify({"trades": [{"symbol": t.symbol, "type": t.trade_type, "entry": str(t.entry_price),
-                                "exit": str(t.exit_price), "pnl": round(t.pnl_percent,2), "date": t.date,
-                                "bot_name": t.bot_name} for t in tp.items],
-                    "stats": {"profit_factor": round(gp/gl,2) if gl > 0 else 0,
-                              "win_rate": round(wins/total*100,2) if total else 0, "total_trades": total},
-                    "has_next": tp.has_next})
+    return jsonify({
+        "trades": [{"symbol": t.symbol, "type": t.trade_type, "entry": str(t.entry_price),
+                    "exit": str(t.exit_price), "pnl": round(t.pnl_percent, 2), "date": t.date,
+                    "bot_name": t.bot_name, "strategy_name": t.strategy_name or "",
+                    "is_paper": t.is_paper} for t in tp.items],
+        "stats": {"profit_factor": round(gp/gl, 2) if gl > 0 else 0,
+                  "win_rate": round(wins/total*100, 2) if total else 0, "total_trades": total},
+        "has_next": tp.has_next
+    })
 
 @app.route('/dashboard_stats', methods=['GET'])
 def dashboard_stats():
@@ -1088,8 +1205,8 @@ def dashboard_stats():
     gp = db.session.query(func.sum(TradeHistory.pnl_percent)).filter(TradeHistory.pnl_percent > 0).scalar() or 0
     gl = abs(db.session.query(func.sum(TradeHistory.pnl_percent)).filter(TradeHistory.pnl_percent < 0).scalar() or 0)
     return jsonify({"ema_active": s.is_active, "grid_active": g.is_active, "arb_active": a.is_active,
-                    "total_trades": total, "win_rate": round(wins/total*100,1) if total else 0,
-                    "net_pnl": round(gp-gl,2)})
+                    "total_trades": total, "win_rate": round(wins/total*100, 1) if total else 0,
+                    "net_pnl": round(gp-gl, 2), "paper_mode": PAPER_TRADE_MODE})
 
 @app.route('/global_stop', methods=['POST'])
 def global_stop():
@@ -1130,12 +1247,24 @@ def set_strategy():
 def close_position():
     s = get_state()
     if s.in_position:
-        res = execute_nobitex_order("sell" if s.position_type == "long" else "buy",
-                                    s.position_size, 0, symbol_override=s.active_symbol, is_close=True)
+        cur = get_current_price(s.active_symbol)
+        res = execute_nobitex_order("sell", s.position_size, 0, symbol_override=s.active_symbol, is_close=True)
         if res.get("success"):
-            s.in_position = False; s.position_size = 0.0; s.partial_tp_hit = False
-            db.session.commit(); return jsonify({"status": "success", "message": "بسته شد."})
-        return jsonify({"status": "error", "message": "خطا در ارسال سفارش."}), 500
+            sold = res.get("filled", s.position_size)
+            pnl_rem = sold * (cur - s.entry_price) - sold * cur * FEE_PERCENT / 100
+            total_pnl = s.partial_pnl_usdt + pnl_rem - s.buy_fee_paid
+            total_pct = total_pnl / (s.position_size_initial * s.entry_price) * 100 if s.position_size_initial > 0 else 0
+            db.session.add(TradeHistory(symbol=s.active_symbol, trade_type="long",
+                entry_price=s.entry_price, exit_price=cur, pnl_percent=total_pct,
+                date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                bot_name="EMA", strategy_name=s.active_strategy, is_paper=PAPER_TRADE_MODE))
+            s.in_position = False; s.position_size = 0.0; s.position_size_initial = 0.0
+            s.partial_tp_hit = False; s.position_open_time = 0.0; s.highest_price = 0.0
+            s.partial_pnl_usdt = 0.0; s.buy_fee_paid = 0.0
+            s.daily_pnl_percent += total_pct
+            db.session.commit()
+            return jsonify({"status": "success", "message": f"بسته شد. PnL: {round(total_pct,2)}%"})
+        return jsonify({"status": "error", "message": "خطا"}), 500
     return jsonify({"status": "error", "message": "پوزیشن بازی نیست."}), 400
 
 @app.route('/scan_pump_dump', methods=['GET'])
@@ -1145,10 +1274,18 @@ def api_scan_pump_dump(): return jsonify(perform_pump_dump_scan())
 def api_scan_movers(): return jsonify(get_nobitex_movers())
 
 @app.route('/scan_binance', methods=['GET'])
-def api_scan_binance(): return jsonify(get_binance_scan())
+def api_scan_binance():
+    try:
+        r = requests.get("https://nobitex-bot-5fs4.onrender.com/scan_binance", timeout=25)
+        return jsonify(r.json() if r.status_code == 200 else {"gainers": [], "losers": []})
+    except Exception as e: return jsonify({"error": str(e)}), 500
 
 @app.route('/scan_arbitrage', methods=['GET'])
-def api_scan_arbitrage(): return jsonify(get_arbitrage_data())
+def api_scan_arbitrage():
+    try:
+        r = requests.get("https://nobitex-bot-5fs4.onrender.com/scan_arbitrage", timeout=25)
+        return jsonify(r.json() if r.status_code == 200 else [])
+    except Exception as e: return jsonify({"error": str(e)}), 500
 
 @app.route('/grid/status', methods=['GET'])
 def grid_status():
@@ -1160,15 +1297,15 @@ def grid_status():
 @app.route('/grid/toggle', methods=['POST'])
 def grid_toggle():
     s = GridState.query.first(); s.is_active = not s.is_active; db.session.commit()
-    add_grid_log("User toggled Grid."); return jsonify({"status": "success", "is_active": s.is_active})
+    return jsonify({"status": "success", "is_active": s.is_active})
 
 @app.route('/grid/set_params', methods=['POST'])
 def grid_set_params():
     s = GridState.query.first(); d = request.json or {}
     if d.get('upper') and d.get('lower') and d.get('symbol'):
         s.upper_price = float(d['upper']); s.lower_price = float(d['lower']); s.symbol = normalize_symbol(d['symbol'])
-        db.session.commit(); add_grid_log("Grid params updated."); return jsonify({"status": "success"})
-    return jsonify({"status": "error", "message": "اطلاعات ناقص"}), 400
+        db.session.commit(); return jsonify({"status": "success"})
+    return jsonify({"status": "error"}), 400
 
 @app.route('/arb_bot/status', methods=['GET'])
 def arb_bot_status():
@@ -1180,13 +1317,12 @@ def arb_bot_status():
 @app.route('/arb_bot/toggle', methods=['POST'])
 def arb_bot_toggle():
     s = ArbBotState.query.first(); s.is_active = not s.is_active; db.session.commit()
-    add_arb_log("User toggled Arb."); return jsonify({"status": "success", "is_active": s.is_active})
+    return jsonify({"status": "success", "is_active": s.is_active})
 
 @app.route('/arb_bot/force_reset', methods=['POST'])
 def arb_bot_force_reset():
     s = ArbBotState.query.first(); s.in_position = False; s.position_type = "none"; s.symbol = "AUTO"
-    db.session.commit(); add_arb_log("Arb Reset.")
-    return jsonify({"status": "success", "message": "ریست شد."})
+    db.session.commit(); return jsonify({"status": "success"})
 
 @app.route('/analyze', methods=['POST', 'OPTIONS'])
 def analyze_chart():
@@ -1204,44 +1340,39 @@ def analyze_chart():
         if not text and GROQ_API_KEY:
             try:
                 r = groq_client.chat.completions.create(model="meta-llama/llama-4-scout-17b-16e-instruct",
-                    messages=[{"role":"user","content":[{"type":"text","text":prompt},
-                    {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+b64}}]}],
+                    messages=[{"role": "user", "content": [{"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}}]}],
                     temperature=0.5, max_tokens=1000)
                 text = r.choices[0].message.content
             except Exception: pass
         return jsonify({"analysis": text}) if text else (jsonify({"error": "AI Failed"}), 500)
     except Exception as e: return jsonify({"error": str(e)}), 500
 
-# ================= راه‌اندازی امن تردها با Lock =================
+# ================= راه‌اندازی =================
 threads_lock = threading.Lock()
 threads_started = False
 
 def init_background_threads():
     global threads_started
     with threads_lock:
-        if threads_started:
-            return
+        if threads_started: return
         with app.app_context():
             db.create_all(); ensure_db_schema()
             if not BotState.query.first(): db.session.add(BotState())
             if not GridState.query.first(): db.session.add(GridState())
             if not ArbBotState.query.first(): db.session.add(ArbBotState())
             db.session.commit()
-            # در استارتاپ هر سفارش باز قدیمی که سرمایه را قفل کرده لغو شود
-            canceled = cancel_open_orders(cancel_all=True)
-            if canceled > 0:
-                print(f"🧹 Startup: {canceled} open orders canceled.", flush=True)
-            sync_with_exchange()
+            if not PAPER_TRADE_MODE:
+                canceled = cancel_open_orders(cancel_all=True)
+                if canceled > 0: print(f"🧹 Startup: {canceled} orders canceled.", flush=True)
             get_wallet_summary(force_update=True)
-        for fn in (start_ws, bot_logic_loop, grid_logic_loop, arb_bot_logic_loop,
-                   pump_dump_auto_loop, arbitrage_alert_loop, daily_report_loop):
+        for fn in (start_ws, bot_logic_loop, grid_logic_loop, arb_bot_logic_loop, pump_dump_auto_loop):
             threading.Thread(target=fn, daemon=True).start()
         threads_started = True
 
 @app.before_request
 def ensure_threads():
-    if not threads_started:
-        init_background_threads()
+    if not threads_started: init_background_threads()
 
 if __name__ == '__main__':
     init_background_threads()
