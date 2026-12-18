@@ -11,7 +11,6 @@
 </head>
 <body>
 
-<!-- ================= صفحه لاگین ================= -->
 <div id="login-overlay">
   <div class="login-box glass-card">
     <i class="fas fa-cube" style="font-size:50px;color:#3B82F6;margin-bottom:20px;"></i>
@@ -24,7 +23,6 @@
 
 <div class="bg-glow"></div>
 
-<!-- ================= هدر ================= -->
 <header>
   <div class="logo"><i class="fas fa-cube"></i> TECHNICALIST</div>
   <i class="fas fa-bars menu-icon" onclick="logout()" style="cursor:pointer;" title="خروج"></i>
@@ -33,15 +31,17 @@
 <!-- ================= صفحه خانه ================= -->
 <div id="dashboard-page" class="page active">
   <div class="container">
-    <div class="glass-card league-banner">
-      <div class="league-text">
-        <h3>لیگ تریدرهای برتر</h3>
-        <p>فصل اول ۱۴۰۵ - ۱۷ روز تا پایان</p>
+    <!-- 🆕 کارت وضعیت لحظه‌ای بازار (جایگزین لیگ تریدها) -->
+    <div class="glass-card" style="border-right: 3px solid #06B6D4; cursor:pointer;" onclick="switchPage('dashboard-stats-page', document.querySelector('.nav-btn:nth-child(2)'))">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+        <div style="font-size: 13px; font-weight: bold; color: #06B6D4;">📊 وضعیت لحظه‌ای بازار</div>
+        <span id="home-status-badge" class="badge offline">-</span>
       </div>
-      <i class="fas fa-trophy trophy-icon"></i>
+      <div id="home-status-line" style="font-size: 12px; color: #94A3B8;">در حال دریافت وضعیت...</div>
+      <div id="home-status-extra" style="font-size: 11px; color: #64748B; margin-top: 6px;"></div>
     </div>
 
-    <!-- 🆕 کارت دسترسی سریع به موتور سیگنال -->
+    <!-- کارت سیگنال‌دهی -->
     <div class="glass-card" style="background: linear-gradient(135deg, #06B6D4, #0891B2); cursor: pointer; border: none; margin-bottom: 15px;" onclick="switchPage('signals-page', document.querySelector('.menu-icon'))">
       <div style="display: flex; justify-content: space-between; align-items: center;">
         <div>
@@ -82,11 +82,10 @@
   </div>
 </div>
 
-<!-- ================= صفحه داشبورد مدیریت سرمایه ================= -->
+<!-- ================= صفحه داشبورد ================= -->
 <div id="dashboard-stats-page" class="page">
   <div class="container">
     <h3 class="section-title"><i class="fas fa-chart-pie" style="color:#10B981;"></i> داشبورد مدیریت سرمایه</h3>
-
     <div class="glass-card" style="display:flex; justify-content:space-between; text-align:center;">
       <div style="flex:1; border-left:1px solid #334155;">
         <div style="font-size:12px; color:#94A3B8;">سود/ضرر خالص</div>
@@ -97,14 +96,12 @@
         <div id="dash-win-rate" style="font-size:20px; font-weight:bold; color:#3B82F6;">0%</div>
       </div>
     </div>
-
     <div class="glass-card" style="display:flex; justify-content:space-between; text-align:center; border-right: 3px solid #3B82F6;">
       <div style="flex:1; padding: 5px;">
         <div style="font-size:12px; color:#94A3B8;">موجودی آزاد تتر (USDT)</div>
         <div id="dash-wallet-bal" style="font-size:20px; font-weight:bold; color:#3B82F6;">در حال دریافت...</div>
       </div>
     </div>
-
     <div class="glass-card">
       <h4 style="font-size:14px; margin-bottom:15px; color:#E2E8F0;">وضعیت ربات‌ها</h4>
       <div style="display:flex; justify-content:space-between; margin-bottom:10px;">
@@ -120,7 +117,6 @@
         <span id="dash-arb-status" class="badge offline">خاموش</span>
       </div>
     </div>
-
     <div class="glass-card">
       <div style="display:flex; justify-content:space-between; margin-bottom: 15px;">
         <span>تعداد کل معاملات ثبت شده</span>
@@ -137,21 +133,17 @@
 <div id="robot-page" class="page">
   <div class="container">
     <h3 class="section-title"><i class="fas fa-microchip" style="color:#F59E0B;"></i> اتاق فرمان ربات‌ها</h3>
-
     <div class="market-tabs" style="margin-bottom: 20px;">
       <button class="tab-btn active" onclick="switchBotTab('ema-bot-section', this)">ربات روندی (EMA)</button>
       <button class="tab-btn" onclick="switchBotTab('grid-bot-section', this)">ربات گرید (Grid)</button>
       <button class="tab-btn" onclick="switchBotTab('arb-bot-section', this)">ربات آربیتراژ (Arb)</button>
     </div>
-
-    <!-- بخش ربات EMA -->
     <div id="ema-bot-section">
       <div class="glass-card">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
           <span style="font-weight: bold; font-size: 14px;">وضعیت ربات EMA:</span>
           <div id="robot-status-badge" class="badge offline">در حال اتصال...</div>
         </div>
-
         <div style="margin-bottom: 15px;">
           <label style="font-size: 12px; color: #94A3B8; display: block; margin-bottom: 5px;">انتخاب ارز برای معامله:</label>
           <select id="robot-symbol" onchange="changeActiveSymbol()" style="width: 100%; padding: 10px; border-radius: 8px; background: #0F172A; color: white; border: 1px solid #334155; font-family: Tahoma;">
@@ -162,7 +154,6 @@
             <option value="DOGEUSDT">دوج‌کوین (DOGE)</option>
           </select>
         </div>
-
         <div style="margin-bottom: 15px;">
           <label style="font-size: 12px; color: #94A3B8; display: block; margin-bottom: 5px;">استراتژی فعال:</label>
           <select id="robot-strategy" onchange="changeStrategy()" style="width: 100%; padding: 10px; border-radius: 8px; background: #0F172A; color: white; border: 1px solid #334155; font-family: Tahoma;">
@@ -172,7 +163,6 @@
             <option value="macd">استراتژی MACD</option>
           </select>
         </div>
-
         <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.05); padding: 12px; border-radius: 10px;">
           <span style="font-size: 13px;">فعال‌سازی معاملات خودکار</span>
           <label class="switch">
@@ -180,12 +170,10 @@
             <span class="slider round"></span>
           </label>
         </div>
-
         <button id="reset-breaker-btn" class="btn-reset" style="display: none;" onclick="resetCircuitBreaker()">
           <i class="fas fa-exclamation-triangle"></i> ریست ترمز اضطراری
         </button>
       </div>
-
       <div id="position-panel" class="glass-card" style="display: none; border-right: 3px solid #F59E0B;">
         <h4 style="color: #F59E0B; margin-bottom: 10px; font-size: 14px;"><i class="fas fa-briefcase"></i> پوزیشن باز فعلی</h4>
         <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px;"><span>نوع:</span><span id="pos-type" style="font-weight: bold;">-</span></div>
@@ -194,21 +182,17 @@
         <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 15px;"><span>حد سود:</span><span id="pos-tp" style="color: #10B981;">-</span></div>
         <button class="btn-primary" style="background: linear-gradient(90deg, #EF4444, #B91C1C); width: 100%;" onclick="closePositionManually()">بستن فوری پوزیشن</button>
       </div>
-
       <h4 class="section-title">لاگ‌های زنده (EMA)</h4>
       <div class="terminal" id="robot-logs">
         <div>[سیستم] در انتظار اتصال...</div>
       </div>
     </div>
-
-    <!-- بخش ربات گرید -->
     <div id="grid-bot-section" style="display: none;">
       <div class="glass-card">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
           <span style="font-weight: bold; font-size: 14px;">وضعیت ربات گرید:</span>
           <div id="grid-status-badge" class="badge offline">خاموش</div>
         </div>
-
         <div style="margin-bottom: 15px;">
           <label style="font-size: 12px; color: #94A3B8; display: block; margin-bottom: 5px;">انتخاب ارز:</label>
           <select id="grid-symbol" style="width: 100%; padding: 10px; border-radius: 8px; background: #0F172A; color: white; border: 1px solid #334155; font-family: Tahoma;">
@@ -217,7 +201,6 @@
             <option value="SOLUSDT">سولانا (SOL)</option>
           </select>
         </div>
-
         <div style="display: flex; gap: 10px; margin-bottom: 15px;">
           <div style="flex: 1;">
             <label style="font-size: 12px; color: #94A3B8; display: block; margin-bottom: 5px;">سقف قیمت (Upper):</label>
@@ -229,7 +212,6 @@
           </div>
         </div>
         <button class="btn-primary" style="margin-bottom: 15px; background: #3B82F6;" onclick="setGridParams()">ذخیره تنظیمات کانال</button>
-
         <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.05); padding: 12px; border-radius: 10px;">
           <span style="font-size: 13px;">فعال‌سازی ربات گرید</span>
           <label class="switch">
@@ -238,33 +220,27 @@
           </label>
         </div>
       </div>
-
       <h4 class="section-title">لاگ‌های زنده (GRID)</h4>
       <div class="terminal" id="grid-logs" style="color: #3B82F6;">
         <div>[سیستم] در انتظار اتصال...</div>
       </div>
     </div>
-
-    <!-- بخش ربات آربیتراژ -->
     <div id="arb-bot-section" style="display: none;">
       <div class="glass-card">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
           <span style="font-weight: bold; font-size: 14px;">وضعیت ربات آربیتراژ:</span>
           <div id="arb-status-badge" class="badge offline">خاموش</div>
         </div>
-
         <div style="margin-bottom: 15px; background: rgba(255,255,255,0.05); padding: 12px; border-radius: 10px;">
           <div style="font-size: 12px; color: #94A3B8; margin-bottom: 5px;">حالت اسکن خودکار بازار:</div>
           <div style="font-size: 14px; font-weight: bold; color: #3B82F6;">
             <i class="fas fa-radar"></i> در حال رصد بهترین فرصت... <span id="arb-current-target" style="color: #F59E0B;">(در انتظار)</span>
           </div>
         </div>
-
         <div id="arb-position-panel" style="display: none; margin-bottom: 15px; background: rgba(59,130,246,0.1); padding: 10px; border-radius: 8px;">
           <div style="font-size: 12px; margin-bottom: 5px;">پوزیشن باز: <span id="arb-pos-type" style="font-weight:bold;"></span></div>
           <div style="font-size: 12px;">اسپرد ورود: <span id="arb-entry-spread" style="color:#F59E0B;"></span>%</div>
         </div>
-
         <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.05); padding: 12px; border-radius: 10px; margin-bottom: 15px;">
           <span style="font-size: 13px;">فعال‌سازی ربات آربیتراژ</span>
           <label class="switch">
@@ -272,12 +248,10 @@
             <span class="slider round"></span>
           </label>
         </div>
-
         <button class="btn-reset" style="background: linear-gradient(90deg, #B91C1C, #7F1D1D); font-size: 12px; padding: 8px;" onclick="forceResetArbBot()">
           <i class="fas fa-broom"></i> پاک کردن پوزیشن فانتوم (ریست اجباری)
         </button>
       </div>
-
       <h4 class="section-title">لاگ‌های زنده (ARB)</h4>
       <div class="terminal" id="arb-logs" style="color: #F59E0B;">
         <div>[سیستم] در انتظار اتصال...</div>
@@ -306,11 +280,10 @@
   </div>
 </div>
 
-<!-- ================= صفحه رادار پامپ و دامپ ================= -->
+<!-- ================= صفحه پامپ و دامپ ================= -->
 <div id="pump-page" class="page">
   <div class="container">
     <h3 class="section-title"><i class="fas fa-radiation" style="color:#EF4444;"></i> رادار شناسایی پامپ و دامپ</h3>
-
     <div class="glass-card" style="border-right: 3px solid #10B981; margin-bottom: 20px;">
       <h4 style="margin-bottom: 15px; font-size: 14px; color: #10B981;"><i class="fas fa-binoculars"></i> شکارچی بازار نوبیتکس (Top Movers)</h4>
       <p style="font-size: 11px; color: #94A3B8; margin-bottom: 10px;">ارزهایی که در ۲۴ ساعت گذشته بیشترین رشد یا افت را داشته‌اند.</p>
@@ -321,7 +294,6 @@
         <p style="color:#94A3B8; text-align:center; font-size: 12px;">برای مشاهده ارزهای پرنوسان کلیک کنید...</p>
       </div>
     </div>
-
     <div class="glass-card" style="border-right: 3px solid #F59E0B;">
       <h4 style="margin-bottom: 15px; font-size: 14px; color: #F59E0B;"><i class="fas fa-crosshairs"></i> رادار محلی (۵ ارز اصلی)</h4>
       <button class="btn-primary" style="background: linear-gradient(90deg, #F59E0B, #B45309); margin-bottom: 15px; width: 100%;" onclick="scanPumpDump()">
@@ -331,7 +303,6 @@
         <p style="color:#94A3B8; text-align:center; font-size: 12px;">برای شروع، روی دکمه اسکن کلیک کنید...</p>
       </div>
     </div>
-
     <div class="glass-card" style="border-right: 3px solid #3B82F6; margin-top: 20px;">
       <h4 style="margin-bottom: 15px; font-size: 14px; color: #3B82F6;"><i class="fas fa-globe"></i> اسکنر بازار جهانی (بایننس)</h4>
       <p style="font-size: 11px; color: #94A3B8; margin-bottom: 10px;">ارزهای دارای بالاترین حجم معاملات و بیشترین نوسان</p>
@@ -342,7 +313,6 @@
         <p style="color:#94A3B8; text-align:center; font-size: 12px;">برای مشاهده ارزهای با بیشترین رشد و افت کلیک کنید...</p>
       </div>
     </div>
-
     <div class="glass-card" style="border-right: 3px solid #10B981; margin-top: 20px;">
       <h4 style="margin-bottom: 15px; font-size: 14px; color: #10B981;"><i class="fas fa-balance-scale"></i> اختلاف قیمت (نوبیتکس / بایننس)</h4>
       <p style="font-size: 11px; color: #94A3B8; margin-bottom: 10px;">ارزهایی که بیشترین اختلاف قیمت را بین دو صرافی دارند</p>
@@ -419,47 +389,40 @@
   </div>
 </div>
 
-<!-- ================= صفحه کیف پول من ================= -->
+<!-- ================= صفحه کیف پول ================= -->
 <div id="wallet-page" class="page">
   <div class="container">
     <h3 class="section-title"><i class="fas fa-wallet" style="color:#A78BFA;"></i> کیف پول من</h3>
-
     <div style="display: flex; gap: 10px; margin-bottom: 20px;">
       <button class="wallet-tab-btn active" onclick="switchWalletTab('spot', this)">اسپات</button>
       <button class="wallet-tab-btn" onclick="switchWalletTab('margin', this)">تعهدی</button>
     </div>
-
     <div class="wallet-balance-card" id="wallet-usdt-card" style="border-right-color: #10B981;">
       <div class="wallet-balance-label">موجودی تتر (USDT)</div>
       <div class="wallet-balance-value" id="wallet-usdt-bal" style="color: #10B981;">0.00</div>
     </div>
-
     <div class="wallet-balance-card irt-card">
       <div class="wallet-balance-label">موجودی تومان (IRT)</div>
       <div class="wallet-balance-value" id="wallet-irt-bal">0</div>
     </div>
-
     <div id="wallet-assets-section" style="margin-top: 20px;">
       <h4 style="font-size: 14px; color: #E2E8F0; margin-bottom: 10px;"><i class="fas fa-coins" style="color: #F59E0B;"></i> دارایی‌های اسپات</h4>
       <div id="wallet-assets-list" class="crypto-list-container"></div>
     </div>
-
     <p class="wallet-note">این اطلاعات مستقیماً از API نوبیتکس خوانده می‌شود.</p>
   </div>
 </div>
 
-<!-- ================= 🆕 صفحه سیگنال‌ها (v7.3) ================= -->
+<!-- ================= صفحه سیگنال‌ها ================= -->
 <div id="signals-page" class="page">
   <div class="container">
     <h3 class="section-title"><i class="fas fa-satellite-dish" style="color:#06B6D4;"></i> موتور سیگنال‌دهی ۳ تایم‌فریم</h3>
-
     <div class="glass-card" style="border-right: 3px solid #F59E0B;">
       <div style="font-size: 12px; color: #F59E0B; margin-bottom: 8px;"><i class="fas fa-exclamation-triangle"></i> هشدار حرفه‌ای</div>
       <div style="font-size: 11px; color: #94A3B8; line-height: 1.9;">
         این سیگنال‌ها <b>ابزار تحلیل</b> هستند، نه تضمین سود. با سرمایه ۴۳ دلار، کارمزد نوبیتکس (۰.۷٪ رفت‌وبرگشت) می‌تواند تا ۵۰٪ سود شما را بخورد. فقط سیگنال‌های <b>STRONG با هم‌سویی هر ۳ تایم‌فریم</b> و آن هم در رژیم صعودی BTC قابل توجه‌اند.
       </div>
     </div>
-
     <div class="glass-card">
       <button class="btn-primary" style="background: linear-gradient(90deg, #06B6D4, #0891B2); width: 100%;" onclick="scanAllSignals()">
         <i class="fas fa-satellite-dish"></i> اسکن کامل بازار (۳۰–۶۰ ثانیه)
@@ -472,7 +435,6 @@
         <button class="filter-btn" onclick="filterSignals('STRONG', this)">فقط قوی</button>
       </div>
     </div>
-
     <div id="signals-list" class="crypto-list-container">
       <p style="color:#94A3B8; text-align:center; font-size:12px;">برای مشاهده سیگنال‌ها روی دکمه اسکن کلیک کنید...</p>
     </div>
@@ -492,18 +454,29 @@
   </div>
 </div>
 
+<!-- ================= مودال مشاور دارایی ================= -->
+<div id="advisor-modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.92); z-index:9999; overflow-y:auto;">
+  <div class="container" style="padding: 15px; max-width: 900px;">
+    <div class="glass-card" style="margin-top: 20px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
+        <h3 id="advisor-title" style="font-size:16px; color:#06B6D4;">مشاور دارایی</h3>
+        <button onclick="closeAdvisorModal()" style="background:none; border:none; color:#94A3B8; font-size:26px; cursor:pointer; line-height:1;">×</button>
+      </div>
+      <div id="advisor-body"></div>
+    </div>
+  </div>
+</div>
+
 <!-- ================= صفحه ژورنال ================= -->
 <div id="journal-page" class="page">
   <div class="container">
     <h3 class="section-title">ژورنال معاملاتی (ثبت خودکار)</h3>
-
     <div class="market-tabs" style="margin-bottom: 15px;">
       <button class="tab-btn active" onclick="filterJournal('ALL', this)">همه</button>
       <button class="tab-btn" onclick="filterJournal('EMA', this)">EMA</button>
       <button class="tab-btn" onclick="filterJournal('GRID', this)">گرید</button>
       <button class="tab-btn" onclick="filterJournal('ARB', this)">آربیتراژ</button>
     </div>
-
     <div style="display: flex; gap: 10px; margin-bottom: 20px;">
       <div class="glass-card" style="text-align: center; flex: 1; margin: 0; padding: 15px 10px;">
         <h4 style="font-size:12px; margin-bottom:5px; color:#10B981;">نرخ برد</h4>
@@ -514,12 +487,10 @@
         <div style="font-size: 24px; font-weight: bold; color: #E2E8F0;" id="profit-factor-text">0</div>
       </div>
     </div>
-
     <div id="trades-list"></div>
   </div>
 </div>
 
-<!-- ================= نوار ناوبری پایین ================= -->
 <nav class="bottom-nav">
   <button class="nav-btn active" onclick="switchPage('dashboard-page', this)"><i class="fas fa-home"></i><span>خانه</span></button>
   <button class="nav-btn" onclick="switchPage('dashboard-stats-page', this)"><i class="fas fa-chart-pie"></i><span>داشبورد</span></button>
