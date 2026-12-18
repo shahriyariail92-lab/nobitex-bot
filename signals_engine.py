@@ -1,10 +1,8 @@
 """
-signals_engine.py — Multi-Timeframe Signal Engine (v7.3)
+signals_engine.py — Multi-Timeframe Signal Engine (v7.3.1)
 ==========================================================
-- کاملاً مستقل و فقط‌خواندنی
-- هیچ تداخلی با ربات Paper Trading ندارد
-- برای هر نماد، ۳ تایم‌فریم (15m / 1h / 4h) را تحلیل می‌کند
-- خروجی: سیگنال تجمیعی BUY_STRONG / BUY / BUY_WEAK / NEUTRAL / SELL_WEAK / SELL / SELL_STRONG
+- v7.3.1: گیت ضدپامپ (RSI اشباع، BB بالا، فضای کم تا مقاومت، حجم پایین)
+- کاملاً مستقل و فقط‌خواندنی — هیچ تداخلی با ربات Paper Trading ندارد
 """
 
 import time
@@ -15,7 +13,7 @@ NOBITEX_API = "https://apiv2.nobitex.ir"
 TF_MAP = {"5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440}
 
 # ═══════════════════════════════════════════════════════
-# اندیکاتورها (خودمستقل، بدون وابستگی به app.py)
+# اندیکاتورها
 # ═══════════════════════════════════════════════════════
 
 def ema(p, n):
@@ -94,7 +92,7 @@ def candle_pattern(o, h, l, c):
     return "none"
 
 # ═══════════════════════════════════════════════════════
-# دریافت داده OHLC نوبیتکس
+# دریافت داده
 # ═══════════════════════════════════════════════════════
 
 def fetch_ohlc(symbol, resolution, limit=250):
@@ -111,7 +109,7 @@ def fetch_ohlc(symbol, resolution, limit=250):
     return None
 
 # ═══════════════════════════════════════════════════════
-# تحلیل سیگنال یک تایم‌فریم (سیستم امتیازدهی ۱۰ فاکتوری)
+# تحلیل سیگنال یک تایم‌فریم (v7.3.1 با گیت ضدپامپ)
 # ═══════════════════════════════════════════════════════
 
 def analyze_signal(symbol, tf_key="1h"):
@@ -129,13 +127,11 @@ def analyze_signal(symbol, tf_key="1h"):
     if not a:
         return None
 
-    # اندیکاتورها
     e9 = ema(c, 9); e21 = ema(c, 21); e50 = ema(c, 50); e200 = ema(c, 200)
     rsi_v = rsi(c)
     adx_v = adx(h, l, c)
     st = supertrend(h, l, c)
 
-    # MACD
     macd_line = 0; macd_signal = 0
     if len(c) >= 26:
         e12 = ema(c, 12); e26 = ema(c, 26)
@@ -147,25 +143,19 @@ def analyze_signal(symbol, tf_key="1h"):
                 if fe and se: macd_hist.append(fe - se)
             macd_signal = sum(macd_hist[-9:])/9 if len(macd_hist) >= 9 else macd_line*0.9
 
-    # Bollinger
     sma20 = sum(c[-20:])/20
     sd = (sum((x-sma20)**2 for x in c[-20:])/20) ** 0.5
     bb_upper = sma20 + 2*sd
     bb_lower = sma20 - 2*sd
     bb_pct = (cur - bb_lower)/(bb_upper - bb_lower)*100 if (bb_upper - bb_lower) > 0 else 50
 
-    # حجم
     avg_v = sum(v[-20:])/20 if sum(v[-20:]) > 0 else 1
     vr = v[-1]/avg_v if avg_v > 0 else 1
 
-    # ساختار و S/R
     struct = structure(h, l)
     sup, res = sr_levels(h, l, cur)
-
-    # الگو کندلی
     pat = candle_pattern(op[:-1], h[:-1], l[:-1], c[:-1])
 
-    # ═══════ سیستم امتیازدهی ۱۰ فاکتوری ═══════
     bull = 0; bear = 0
     rb = []; rr = []
 
@@ -193,13 +183,17 @@ def analyze_signal(symbol, tf_key="1h"):
         else:
             bull += 5; rb.append("نزدیک EMA200")
 
-    # ۳. RSI (max 15)
-    if rsi_v < 30:
+    # ۳. 🆕 RSI سخت‌گیرانه‌تر (محافظت از پامپ)
+    if rsi_v >= 80:
+        bear += 40; rr.append(f"RSI اشباع خرید شدید ({rsi_v:.1f}) - خطر ریزش")
+    elif rsi_v >= 70:
+        bear += 20; rr.append(f"RSI اشباع خرید ({rsi_v:.1f})")
+    elif rsi_v <= 20:
+        bull += 30; rb.append(f"RSI اشباع فروش شدید ({rsi_v:.1f})")
+    elif rsi_v <= 30:
         bull += 15; rb.append(f"RSI اشباع فروش ({rsi_v:.1f})")
     elif rsi_v < 40:
         bull += 10; rb.append(f"RSI پایین ({rsi_v:.1f})")
-    elif rsi_v > 70:
-        bear += 15; rr.append(f"RSI اشباع خرید ({rsi_v:.1f})")
     elif rsi_v > 60:
         bear += 10; rr.append(f"RSI بالا ({rsi_v:.1f})")
     else:
@@ -246,13 +240,38 @@ def analyze_signal(symbol, tf_key="1h"):
     if pat in ("bull_engulf", "hammer"): bull += 5; rb.append(f"الگوی {pat}")
     elif pat in ("bear_engulf", "shooting_star"): bear += 5; rr.append(f"الگوی {pat}")
 
-    # ۱۰. Bollinger (max 5)
-    if bb_pct < 15: bull += 5; rb.append("نزدیک باند پایین BB")
-    elif bb_pct > 85: bear += 5; rr.append("نزدیک باند بالا BB")
+    # ۱۰. 🆕 Bollinger سخت‌گیرانه‌تر
+    if bb_pct > 95:
+        bear += 25; rr.append("بالای باند بالای BB (خطر پامپ)")
+    elif bb_pct > 85:
+        bear += 10; rr.append("نزدیک باند بالا BB")
+    elif bb_pct < 5:
+        bull += 25; rb.append("زیر باند پایین BB (فرصت برگشت)")
+    elif bb_pct < 15:
+        bull += 10; rb.append("نزدیک باند پایین BB")
+
+    # ۱۱. 🆕 جریمه حجم پایین در روند صعودی
+    if vr < 0.5 and bull > bear:
+        bear += 15; rr.append(f"حجم بسیار پایین ({vr:.2f}x) - عدم تایید حرکت")
 
     net = bull - bear
 
-    # طبقه‌بندی سیگنال
+    # 🆕 ۱۲. گیت ضدپامپ
+    near_res_pct = ((res - cur) / cur * 100) if res else None
+    anti_pump = []
+    if rsi_v >= 78:
+        anti_pump.append(f"RSI {rsi_v:.1f} ≥ 78")
+    if bb_pct >= 90:
+        anti_pump.append(f"BB {bb_pct:.1f}% ≥ 90")
+    if near_res_pct is not None and near_res_pct < 1.5 and net > 0:
+        anti_pump.append(f"مقاومت {near_res_pct:.2f}% < 1.5%")
+    if anti_pump:
+        rr.append("⚠️ گیت ضدپامپ: " + " · ".join(anti_pump))
+        if net >= 60: net = 45      # BUY_STRONG → BUY
+        elif net >= 40: net = 25    # BUY → BUY_WEAK
+        elif net >= 20: net = 0     # BUY_WEAK → NEUTRAL
+
+    # طبقه‌بندی نهایی
     if net >= 60: sig, label = "BUY_STRONG", "خرید قوی"
     elif net >= 40: sig, label = "BUY", "خرید"
     elif net >= 20: sig, label = "BUY_WEAK", "خرید ضعیف"
@@ -261,7 +280,6 @@ def analyze_signal(symbol, tf_key="1h"):
     elif net <= -20: sig, label = "SELL_WEAK", "فروش ضعیف"
     else: sig, label = "NEUTRAL", "خنثی"
 
-    # پیشنهاد SL/TP
     if sig.startswith("BUY"):
         sl = cur - a * 1.5
         tp1 = cur + (cur - sl) * 1.5
