@@ -10,6 +10,20 @@ import groq
 import PIL.Image
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
+# 🆕 Signals Engine (v7.3) — کاملاً مستقل و فقط‌خواندنی
+try:
+    from signals_engine import (
+        analyze_signal as sig_analyze,
+        mtf_summary as sig_mtf,
+        scan_all_coins as sig_scan,
+        list_tradable_coins as sig_coins,
+        TF_MAP as SIG_TF_MAP,
+    )
+    SIGNALS_ENGINE_AVAILABLE = True
+except Exception as _e:
+    print(f"⚠️ signals_engine import failed: {_e}", flush=True)
+    SIGNALS_ENGINE_AVAILABLE = False
+
 app = Flask(__name__)
 CORS(app, resources={r"/*": {"origins": "*"}})
 
@@ -21,21 +35,18 @@ def after_request(response):
     return response
 
 # ================= 🆕 حالت‌های اجرا =================
-# PAPER_TRADE_MODE=True → سیگنال‌ها و معاملات شبیه‌سازی می‌شوند (بدون سفارش واقعی)
-# PAPER_TRADE_MODE=False → معاملات واقعی روی نوبیتکس
-# TEST_MODE=True (سازگاری قدیمی) → موجودی مجازی ثابت ۱۰۰۰ دلار
-PAPER_TRADE_MODE = True     # 🔴 فعلاً روشن — برای فاز Paper Trading
+PAPER_TRADE_MODE = True     # 🔴 فعلاً روشن — فاز Paper Trading
 TEST_MODE = False
 
-# ================= تنظیمات v7.2.2 (هماهنگ با بک‌تست) =================
-FEE_PERCENT = 0.35          # کارمزد واقع‌گرایانه نوبیتکس
+# ================= تنظیمات v7.2.2 =================
+FEE_PERCENT = 0.35
 RISK_PER_TRADE_PERCENT = 0.01
-MAX_NOTIONAL_PERCENT = 0.30  # سقف ۳۰٪ سرمایه در هر معامله
+MAX_NOTIONAL_PERCENT = 0.30
 DAILY_DRAWDOWN_LIMIT = -2.5
 MAX_CONSECUTIVE_LOSSES = 3
 MAX_DAILY_TRADES = 4
 MIN_TRADE_USDT = 5.0
-TIME_STOP_HOURS = 12        # از ۸ به ۱۲ ساعت
+TIME_STOP_HOURS = 12
 
 # فیلترهای v7.2.2
 MIN_RR_NET = 1.2
@@ -44,17 +55,17 @@ MAX_ATR_PCT = 8.0
 MIN_LIQUIDITY_USDT = 500000
 MAX_SPREAD_PCT = 0.8
 RADAR_VETO_SCORE = 70
-RS_LOOKBACK_DAYS = 30       # پنجره قدرت نسبی
-RS_FACTOR = 0.95            # sym_ret باید > btc_ret * 0.95 باشد
+RS_LOOKBACK_DAYS = 30
+RS_FACTOR = 0.95
 
 # مدیریت خروج v7.2.2
-TP1_R_MULT = 1.5            # TP1 در 1.5R
-TP1_SELL_PCT = 0.30         # فروش ۳۰٪ در TP1 (نه ۵۰٪)
-SL_ATR_MULT = 1.5           # SL = 1.5 ATR
-TRAIL_ATR_MULT = 2.5        # تریلینگ 2.5 ATR
-BE_ATR_MULT = 0.5           # SL به entry + 0.5 ATR بعد از TP1
+TP1_R_MULT = 1.5
+TP1_SELL_PCT = 0.30
+SL_ATR_MULT = 1.5
+TRAIL_ATR_MULT = 2.5
+BE_ATR_MULT = 0.5
 
-ALLOW_MARGIN_SHORT = False  # شورت مارجین هنوز غیرفعال
+ALLOW_MARGIN_SHORT = False
 ALLOW_SPOT_SHORT = False
 EMA_ALLOCATION_PERCENT = 0.60
 GRID_ALLOCATION_PERCENT = 0.20
@@ -71,7 +82,7 @@ BALE_CHAT_ID = os.environ.get('BALE_CHAT_ID', '').strip()
 NOBITEX_API_KEY = os.environ.get('NOBITEX_API_KEY', '').strip()
 NOBITEX_SECRET_KEY = os.environ.get('NOBITEX_SECRET_KEY', '').strip()
 
-print(f"🚀 STARTUP v7.2.2 | PAPER={PAPER_TRADE_MODE} | API={bool(NOBITEX_API_KEY)} | SECRET={bool(NOBITEX_SECRET_KEY)}", flush=True)
+print(f"🚀 STARTUP v7.3 | PAPER={PAPER_TRADE_MODE} | API={bool(NOBITEX_API_KEY)} | SECRET={bool(NOBITEX_SECRET_KEY)} | SIGNALS={SIGNALS_ENGINE_AVAILABLE}", flush=True)
 
 # ================= دیتابیس =================
 db_url_str = os.environ.get('DATABASE_URL', 'sqlite:///local.db').strip()
@@ -83,7 +94,13 @@ elif db_url_str.startswith("postgresql://") and not db_url_str.startswith("postg
 app.config['SQLALCHEMY_DATABASE_URI'] = db_url_str
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 if db_url_str.startswith("sqlite"):
-    app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {'connect_args': {'timeout': 30, 'check_same_thread': False}}
+    app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
+        'connect_args': {
+            'timeout': 30,
+            'check_same_thread': False,
+        },
+        'pool_pre_ping': True,
+    }
 db = SQLAlchemy(app)
 
 class BotState(db.Model):
@@ -95,7 +112,7 @@ class BotState(db.Model):
     stop_loss = db.Column(db.Float, default=0.0)
     take_profit = db.Column(db.Float, default=0.0)
     position_size = db.Column(db.Float, default=0.0)
-    position_size_initial = db.Column(db.Float, default=0.0)  # 🆕 برای پیگیری درصد فروش
+    position_size_initial = db.Column(db.Float, default=0.0)
     active_symbol = db.Column(db.String(20), default="BTCUSDT")
     active_strategy = db.Column(db.String(20), default="ema")
     daily_pnl_percent = db.Column(db.Float, default=0.0)
@@ -106,9 +123,9 @@ class BotState(db.Model):
     partial_tp_hit = db.Column(db.Boolean, default=False)
     last_trade_time = db.Column(db.Float, default=0.0)
     position_open_time = db.Column(db.Float, default=0.0)
-    highest_price = db.Column(db.Float, default=0.0)  # 🆕 برای تریلینگ
-    partial_pnl_usdt = db.Column(db.Float, default=0.0)  # 🆕 سود تحقق‌یافته TP1
-    buy_fee_paid = db.Column(db.Float, default=0.0)  # 🆕 کارمزد خرید
+    highest_price = db.Column(db.Float, default=0.0)
+    partial_pnl_usdt = db.Column(db.Float, default=0.0)
+    buy_fee_paid = db.Column(db.Float, default=0.0)
 
 class TradeHistory(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -120,7 +137,7 @@ class TradeHistory(db.Model):
     date = db.Column(db.String(30))
     bot_name = db.Column(db.String(10), default="EMA")
     strategy_name = db.Column(db.String(30), default="")
-    is_paper = db.Column(db.Boolean, default=False)  # 🆕
+    is_paper = db.Column(db.Boolean, default=False)
 
 class GridState(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -143,9 +160,20 @@ class ArbBotState(db.Model):
     logs = db.Column(db.Text, default="[Arb] Ready.")
 
 def ensure_db_schema():
+    """اطمینان از وجود ستون‌های جدید + 🆕 فعال‌سازی WAL برای جلوگیری از database locked"""
     try:
         if db_url_str.startswith("sqlite"):
             with db.engine.connect() as conn:
+                # 🆕 WAL mode + busy_timeout
+                try:
+                    conn.execute(text("PRAGMA journal_mode=WAL;"))
+                    conn.execute(text("PRAGMA synchronous=NORMAL;"))
+                    conn.execute(text("PRAGMA busy_timeout=30000;"))
+                    conn.commit()
+                    print("✅ SQLite WAL mode enabled", flush=True)
+                except Exception as wal_e:
+                    print(f"⚠️ WAL setup warning: {wal_e}", flush=True)
+
                 cols = [r[1] for r in conn.execute(text("PRAGMA table_info(bot_state)")).fetchall()]
                 migrations = [
                     ('last_trade_time', 'FLOAT DEFAULT 0.0'),
@@ -158,18 +186,34 @@ def ensure_db_schema():
                 for col_name, col_type in migrations:
                     if cols and col_name not in cols:
                         conn.execute(text(f"ALTER TABLE bot_state ADD COLUMN {col_name} {col_type}"))
+
                 th_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(trade_history)")).fetchall()]
-                if th_cols and 'is_paper' not in th_cols:
-                    conn.execute(text("ALTER TABLE trade_history ADD COLUMN is_paper BOOLEAN DEFAULT 0"))
+                for col_name, col_type in [('strategy_name', "VARCHAR(30) DEFAULT ''"), ('is_paper', 'BOOLEAN DEFAULT 0')]:
+                    if th_cols and col_name not in th_cols:
+                        conn.execute(text(f"ALTER TABLE trade_history ADD COLUMN {col_name} {col_type}"))
                 conn.commit()
     except Exception as e:
         print(f"Schema: {e}", flush=True)
 
 def get_state():
-    state = BotState.query.first()
-    if not state:
-        state = BotState(); db.session.add(state); db.session.commit()
-    return state
+    """🆕 با try/except و rollback برای جلوگیری از خطای database locked"""
+    try:
+        state = BotState.query.first()
+        if not state:
+            state = BotState(); db.session.add(state); db.session.commit()
+        return state
+    except Exception as e:
+        print(f"get_state retry: {e}", flush=True)
+        try:
+            db.session.rollback()
+            time.sleep(0.3)
+            state = BotState.query.first()
+            if not state:
+                state = BotState(); db.session.add(state); db.session.commit()
+            return state
+        except Exception as e2:
+            print(f"get_state failed: {e2}", flush=True)
+            return BotState()
 
 # ================= احراز هویت =================
 def get_nobitex_headers(method, path, body_str=""):
@@ -187,7 +231,7 @@ def get_nobitex_headers(method, path, body_str=""):
         print(f"❌ Signature: {e}", flush=True); return None
     return {"Nobitex-Key": NOBITEX_API_KEY, "Nobitex-Signature": sig,
             "Nobitex-Timestamp": ts, "Content-Type": "application/json",
-            "User-Agent": "TraderBot/Pro-7.2.2"}
+            "User-Agent": "TraderBot/Pro-7.3.0"}
 
 # ================= توابع کمکی =================
 def normalize_symbol(sym):
@@ -204,7 +248,8 @@ def add_log(msg):
         line = f"[{time.strftime('%H:%M:%S')}] {prefix}{msg}"
         state.logs = '\n'.join(([line] + (state.logs.split('\n') if state.logs else []))[:40])
         db.session.commit()
-    except Exception: db.session.rollback()
+    except Exception:
+        db.session.rollback()
     print(msg, flush=True)
 
 def send_bale(msg):
@@ -354,7 +399,6 @@ def analyze_volume(symbol, resolution=15, period=20):
     avg = sum(vols[-period:]) / period
     return {"ratio": round(vols[-1] / avg if avg > 0 else 1.0, 2)}
 
-# ================= 🆕 رژیم BTC (فقط up مجاز) =================
 def market_regime_btc():
     o4h = get_ohlc_data("BTCUSDT", 240, 60)
     if not o4h or len(o4h['close']) < 55: return "unknown"
@@ -366,9 +410,7 @@ def market_regime_btc():
     if closes[-1] < ema50 and adx > 20: return "down"
     return "range"
 
-# ================= 🆕 فیلتر قدرت نسبی (RS) =================
 def period_return(symbol, lookback_hours=720):
-    """بازده نماد در N ساعت گذشته (بر حسب درصد)."""
     o = get_ohlc_data(symbol, 60, lookback_hours + 5)
     if not o or len(o['close']) < 10: return None
     lookback = min(lookback_hours, len(o['close']) - 1)
@@ -378,7 +420,6 @@ def period_return(symbol, lookback_hours=720):
     return (end - start) / start * 100
 
 def rs_filter_pass(symbol):
-    """فیلتر RS: نماد باید از BTC قوی‌تر باشد."""
     sym_ret = period_return(symbol, RS_LOOKBACK_DAYS * 24)
     btc_ret = period_return("BTCUSDT", RS_LOOKBACK_DAYS * 24)
     if sym_ret is None or btc_ret is None: return False, 0, 0
@@ -551,11 +592,10 @@ def get_wallet_summary(force_update=False):
 
 def get_account_balance(force_update=False):
     if PAPER_TRADE_MODE:
-        # در Paper Trading از موجودی واقعی به عنوان مرجع استفاده می‌کنیم
         try:
             return float(get_wallet_summary(force_update)["spot"]["usdt"])
         except Exception:
-            return 51.48  # fallback
+            return 51.48
     return float(get_wallet_summary(force_update)["spot"]["usdt"])
 
 def get_allocated_balance(bot_type):
@@ -614,7 +654,6 @@ def cancel_open_orders(symbol=None, cancel_all=False):
     return canceled
 
 def execute_nobitex_order(order_type, amount, price=0, is_margin=False, symbol_override=None, is_close=False):
-    """اجرای سفارش — در Paper Mode فقط شبیه‌سازی می‌شود."""
     state = get_state()
     symbol = normalize_symbol(symbol_override or state.active_symbol)
     base_currency = base_currency_of(symbol)
@@ -626,14 +665,11 @@ def execute_nobitex_order(order_type, amount, price=0, is_margin=False, symbol_o
     if price <= 0: price = get_current_price(symbol)
     if price <= 0: return {"success": False, "filled": 0.0, "reason": "no_price"}
 
-    # 🆕 حالت Paper Trading: شبیه‌سازی پر شدن سفارش
     if PAPER_TRADE_MODE:
-        # شبیه‌سازی اسلیپیج ۰.۲٪ (کمی بدتر از قیمت لحظه‌ای)
         simulated_price = price * 1.002 if order_type == "buy" else price * 0.998
         add_log(f"📝 [PAPER] {order_type.upper()} {round(amount, 8)} {base_currency.upper()} @ ${round(simulated_price, 6)}")
         return {"success": True, "filled": amount, "order_id": 999000, "paper": True, "simulated_price": simulated_price}
 
-    # بررسی موجودی
     before_base = 0.0
     if not is_margin:
         before_base = get_currency_balance(base_currency, "spot")
@@ -694,69 +730,57 @@ def execute_nobitex_order(order_type, amount, price=0, is_margin=False, symbol_o
     if filled <= DUST: return {"success": False, "filled": 0.0, "order_id": order_id, "reason": "unfilled"}
     return {"success": True, "filled": filled, "order_id": order_id, "requested": amount}
 
-# ================= 🆕 فیلتر کامل ورود (v7.2.2) =================
+# ================= فیلتر کامل ورود (v7.2.2) =================
 def pre_trade_check_v722(symbol, entry, sl, tp1):
-    """تمام فیلترهای v7.2.2 را چک می‌کند. برمی‌گرداند: (allowed, reasons_list)"""
     reasons = []
     sym = normalize_symbol(symbol)
 
-    # ۱. رژیم BTC — فقط up
     regime = market_regime_btc()
     if regime != "up":
         reasons.append(("regime", f"BTC={regime}"))
 
-    # ۲. فیلتر RS
     ok_rs, sym_ret, btc_ret = rs_filter_pass(sym)
     if not ok_rs:
         reasons.append(("rs", f"sym={round(sym_ret or 0,2)}% vs btc={round(btc_ret or 0,2)}%"))
 
-    # ۳. قیمت > EMA200*0.98
     o = get_ohlc_data(sym, 60, 220)
     if not o or len(o['close']) < 200:
         reasons.append(("ema200", "no_data"))
     else:
         e200 = calculate_ema(o['close'], 200)
         if not e200 or o['close'][-1] < e200 * 0.98:
-            reasons.append(("ema200", f"below {round(e200*0.98,6) if e200 else 0}"))
+            reasons.append(("ema200", f"below"))
 
-    # ۴. ADX > 20
     o60 = get_ohlc_data(sym, 60, 60)
     if o60 and len(o60['close']) > 30:
         adx = calculate_adx(o60['high'], o60['low'], o60['close'], 14)
         if adx < 20:
             reasons.append(("adx", f"{adx:.1f}"))
 
-    # ۵. اسپرد
     spread = get_spread(sym)
     if spread > MAX_SPREAD_PCT:
         reasons.append(("spread", f"{spread:.2f}%"))
 
-    # ۶. نقدشوندگی
     vol24 = get_24h_volume_usdt(sym)
     if vol24 < MIN_LIQUIDITY_USDT:
         reasons.append(("liquidity", f"${vol24:.0f}"))
 
-    # ۷. ATR
     atr_pct = get_atr_pct(sym, 60)
     if atr_pct < MIN_ATR_PCT: reasons.append(("atr_low", f"{atr_pct:.2f}%"))
     if atr_pct > MAX_ATR_PCT: reasons.append(("atr_high", f"{atr_pct:.2f}%"))
 
-    # ۸. R:R خالص
     rr = calculate_rr_net(entry, sl, tp1)
     if rr < MIN_RR_NET:
         reasons.append(("rr", f"{rr:.2f}"))
 
-    # ۹. حجم تأییدی
     vol_info = analyze_volume(sym, 15, 20)
     if vol_info["ratio"] < 1.2:
         reasons.append(("volume", f"{vol_info['ratio']}x"))
 
-    # ۱۰. الگوی کندلی
     pattern = detect_candle_pattern(sym, 15)
     if pattern in ("bear_eng",):
         reasons.append(("candle", pattern))
 
-    # ۱۱. فاصله تا مقاومت
     cur = get_current_price(sym)
     if cur > 0:
         res = find_resistance(sym, cur, 60, 100)
@@ -767,7 +791,7 @@ def pre_trade_check_v722(symbol, entry, sl, tp1):
 
     return len(reasons) == 0, reasons
 
-# ================= Movers Hunter (v7.2.2) =================
+# ================= Movers Hunter =================
 def get_nobitex_movers():
     try:
         data = requests.get("https://apiv2.nobitex.ir/market/stats", timeout=8).json().get('stats', {})
@@ -795,7 +819,6 @@ def try_open_movers_position(state, movers_cache):
             e9 = calculate_ema(closes, 9); e21 = calculate_ema(closes, 21)
             vol_info = analyze_volume(sym, 15, 20)
             pattern = detect_candle_pattern(sym, 15)
-            # شرط ورود: پولبک به EMA21/EMA9 در روند صعودی + حجم + کندل تایید
             if not (e21 <= cur <= e9 * 1.03): return None
             if vol_info["ratio"] < 1.2: return None
             last_bull = closes[-1] > o['open'][-2]
@@ -878,7 +901,6 @@ def bot_logic_loop():
                 if time.time() - state.last_trade_time < 600 and state.consecutive_losses > 0:
                     time.sleep(10); continue
 
-                # اگر position_open_time صفر بود (پوزیشن دستی seed شده)، ست کن
                 if state.in_position and state.position_open_time == 0:
                     state.position_open_time = time.time()
                     if state.position_size_initial == 0:
@@ -888,7 +910,6 @@ def bot_logic_loop():
                     db.session.commit()
                     add_log(f"🔧 Seed: position_open_time set for {state.active_symbol}")
 
-                # سینک با کیف پول (فقط در حالت واقعی)
                 if state.in_position and not PAPER_TRADE_MODE and time.time() - last_sync > 25:
                     sym = normalize_symbol(state.active_symbol)
                     base = base_currency_of(sym)
@@ -905,7 +926,6 @@ def bot_logic_loop():
                         state.position_size = actual; db.session.commit()
                     last_sync = time.time()
 
-                # Movers Hunter
                 if state.active_strategy == "movers_hunter" and not state.in_position:
                     if time.time() - last_movers_time > 180:
                         movers_cache = get_nobitex_movers(); last_movers_time = time.time()
@@ -915,9 +935,8 @@ def bot_logic_loop():
                             last_log_time = time.time()
                     time.sleep(5); continue
 
-                # استراتژی روی نماد ثابت
                 current_symbol = state.active_symbol
-                o = get_ohlc_data(current_symbol, 60, 220)  # 220 برای EMA200
+                o = get_ohlc_data(current_symbol, 60, 220)
                 if not o or len(o['close']) < 100: time.sleep(5); continue
                 closes, highs, lows, opens, vols = o['close'], o['high'], o['low'], o['open'], o['volume']
                 cur_price = get_current_price(current_symbol) or closes[-1]
@@ -940,7 +959,6 @@ def bot_logic_loop():
                         if calculate_rsi(closes) < 32: signal = "long"
 
                     if signal == "long":
-                        # 🆕 شرط پولبک v7.2.2: EMA21 <= price <= EMA9*1.03
                         e9 = calculate_ema(closes, 9); e21 = calculate_ema(closes, 21)
                         if not (e21 and e9 and e21 <= cur_price <= e9 * 1.03):
                             if time.time() - last_log_time > 60:
@@ -951,7 +969,6 @@ def bot_logic_loop():
                         atr = calculate_atr(highs, lows, closes, 14)
                         if not atr: time.sleep(10); continue
 
-                        # SL = 1.5 ATR، TP1 = 1.5R
                         sl = cur_price - atr * SL_ATR_MULT
                         tp1 = cur_price + (cur_price - sl) * TP1_R_MULT
                         res = find_resistance(current_symbol, cur_price, 60, 100)
@@ -961,7 +978,6 @@ def bot_logic_loop():
                                 last_log_time = time.time()
                             time.sleep(10); continue
 
-                        # گیت کامل v7.2.2
                         allowed, reasons = pre_trade_check_v722(current_symbol, cur_price, sl, tp1)
                         if not allowed:
                             reason_str = " | ".join(f"{r[0]}:{r[1]}" for r in reasons[:4])
@@ -998,13 +1014,11 @@ def bot_logic_loop():
                             last_log_time = time.time()
 
                 else:
-                    # مدیریت پوزیشن باز
                     atr = calculate_atr(highs, lows, closes, 14) or (cur_price * 0.01)
                     if cur_price > state.highest_price:
                         state.highest_price = cur_price
                         db.session.commit()
 
-                    # TP1: فروش ۳۰٪ + SL به entry + 0.5 ATR
                     if cur_price >= state.take_profit and not state.partial_tp_hit:
                         portion = state.position_size_initial * TP1_SELL_PCT
                         res_order = execute_nobitex_order("sell", portion, cur_price, symbol_override=current_symbol)
@@ -1022,7 +1036,6 @@ def bot_logic_loop():
                             add_log(f"💰 PARTIAL TP1: فروش {round(sold,6)} از {current_symbol} | SL→{round(state.stop_loss,6)}")
                             send_bale(f"💰 سود پله‌ای {current_symbol}: ۳۰٪ فروخته شد")
 
-                    # تریلینگ استاپ ۲.۵ ATR (فقط بعد از TP1)
                     if state.partial_tp_hit:
                         trail_sl = state.highest_price - atr * TRAIL_ATR_MULT
                         be_sl = state.entry_price + atr * BE_ATR_MULT
@@ -1031,13 +1044,11 @@ def bot_logic_loop():
                             state.stop_loss = new_sl
                             db.session.commit()
 
-                    # SL hit
                     if cur_price <= state.stop_loss:
                         res_order = execute_nobitex_order("sell", state.position_size, cur_price, symbol_override=current_symbol, is_close=True)
                         if res_order.get("success"):
                             sold = res_order.get("filled", state.position_size)
                             rem = max(0.0, state.position_size - sold)
-                            # محاسبه سود/ضرر کل پوزیشن
                             pnl_rem = sold * (cur_price - state.entry_price) - sold * cur_price * FEE_PERCENT / 100
                             total_pnl = state.partial_pnl_usdt + pnl_rem - state.buy_fee_paid
                             total_pct = total_pnl / (state.position_size_initial * state.entry_price) * 100 if state.position_size_initial > 0 else 0
@@ -1054,12 +1065,11 @@ def bot_logic_loop():
                                 if total_pct < 0: state.consecutive_losses += 1; state.last_trade_time = time.time()
                                 else: state.consecutive_losses = 0
                                 db.session.commit()
-                                add_log(f"🔴 بسته | PnL: {round(total_pct,2)}% | {('TP1+Trail' if state.partial_tp_hit else 'SL')}")
+                                add_log(f"🔴 بسته | PnL: {round(total_pct,2)}%")
                                 send_bale(f"پوزیشن {current_symbol} بسته شد | PnL: {round(total_pct,2)}%")
                             else:
                                 state.position_size = rem; db.session.commit()
 
-                    # Time Stop
                     if not state.partial_tp_hit and state.position_open_time > 0:
                         elapsed = (time.time() - state.position_open_time) / 3600
                         if elapsed >= TIME_STOP_HOURS:
@@ -1089,7 +1099,7 @@ def bot_logic_loop():
                 add_log(f"Loop Error: {e}"); db.session.rollback()
         time.sleep(3)
 
-# ================= گرید و آربیتراژ (ساده‌شده) =================
+# ================= گرید و آربیتراژ =================
 def grid_logic_loop():
     time.sleep(10)
     while True:
@@ -1134,7 +1144,6 @@ def arb_bot_logic_loop():
                     sym = normalize_symbol(opp['symbol'])
                     size = (alloc * 0.5) / opp['nobitex_price']
                     if opp['spread'] >= 2.5 and not PAPER_TRADE_MODE:
-                        # آربیتراژ فقط در حالت واقعی (شورت مارجین در Paper شبیه‌سازی نمی‌شود)
                         res = execute_nobitex_order("sell", size, opp['nobitex_price'], is_margin=True, symbol_override=sym)
                         if res.get("success"):
                             state.in_position = True; state.position_type = "short"
@@ -1198,15 +1207,25 @@ def get_journal():
         "has_next": tp.has_next
     })
 
+# 🆕 dashboard_stats با try/except برای جلوگیری از خطای 500
 @app.route('/dashboard_stats', methods=['GET'])
 def dashboard_stats():
-    s = get_state(); g = GridState.query.first(); a = ArbBotState.query.first()
-    total = TradeHistory.query.count(); wins = TradeHistory.query.filter(TradeHistory.pnl_percent > 0).count()
-    gp = db.session.query(func.sum(TradeHistory.pnl_percent)).filter(TradeHistory.pnl_percent > 0).scalar() or 0
-    gl = abs(db.session.query(func.sum(TradeHistory.pnl_percent)).filter(TradeHistory.pnl_percent < 0).scalar() or 0)
-    return jsonify({"ema_active": s.is_active, "grid_active": g.is_active, "arb_active": a.is_active,
-                    "total_trades": total, "win_rate": round(wins/total*100, 1) if total else 0,
-                    "net_pnl": round(gp-gl, 2), "paper_mode": PAPER_TRADE_MODE})
+    try:
+        s = get_state()
+        g = GridState.query.first() or GridState()
+        a = ArbBotState.query.first() or ArbBotState()
+        total = TradeHistory.query.count()
+        wins = TradeHistory.query.filter(TradeHistory.pnl_percent > 0).count()
+        gp = db.session.query(func.sum(TradeHistory.pnl_percent)).filter(TradeHistory.pnl_percent > 0).scalar() or 0
+        gl = abs(db.session.query(func.sum(TradeHistory.pnl_percent)).filter(TradeHistory.pnl_percent < 0).scalar() or 0)
+        return jsonify({"ema_active": s.is_active, "grid_active": g.is_active, "arb_active": a.is_active,
+                        "total_trades": total, "win_rate": round(wins/total*100, 1) if total else 0,
+                        "net_pnl": round(gp-gl, 2), "paper_mode": PAPER_TRADE_MODE})
+    except Exception as e:
+        db.session.rollback()
+        print(f"dashboard_stats error: {e}", flush=True)
+        return jsonify({"error": str(e), "ema_active": False, "grid_active": False, "arb_active": False,
+                        "total_trades": 0, "win_rate": 0, "net_pnl": 0, "paper_mode": PAPER_TRADE_MODE}), 200
 
 @app.route('/global_stop', methods=['POST'])
 def global_stop():
@@ -1348,6 +1367,37 @@ def analyze_chart():
         return jsonify({"analysis": text}) if text else (jsonify({"error": "AI Failed"}), 500)
     except Exception as e: return jsonify({"error": str(e)}), 500
 
+# ═══════════════════════════════════════════════════════════════
+# 🆕 Signals Engine Routes (v7.3) — فقط خواندنی
+# ═══════════════════════════════════════════════════════════════
+@app.route('/signals/scan', methods=['GET'])
+def api_signals_scan():
+    if not SIGNALS_ENGINE_AVAILABLE: return jsonify({"error": "signals_engine not loaded"}), 500
+    try: return jsonify(sig_scan())
+    except Exception as e: return jsonify({"error": str(e)}), 500
+
+@app.route('/signals/mtf/<symbol>', methods=['GET'])
+def api_signals_mtf(symbol):
+    if not SIGNALS_ENGINE_AVAILABLE: return jsonify({"error": "signals_engine not loaded"}), 500
+    try: return jsonify(sig_mtf(normalize_symbol(symbol)))
+    except Exception as e: return jsonify({"error": str(e)}), 500
+
+@app.route('/signals/detail/<symbol>/<timeframe>', methods=['GET'])
+def api_signals_detail(symbol, timeframe):
+    if not SIGNALS_ENGINE_AVAILABLE: return jsonify({"error": "signals_engine not loaded"}), 500
+    if timeframe not in SIG_TF_MAP: return jsonify({"error": "unsupported timeframe"}), 400
+    try:
+        r = sig_analyze(normalize_symbol(symbol), timeframe)
+        if not r: return jsonify({"error": "insufficient data"}), 404
+        return jsonify(r)
+    except Exception as e: return jsonify({"error": str(e)}), 500
+
+@app.route('/signals/coins', methods=['GET'])
+def api_signals_coins():
+    if not SIGNALS_ENGINE_AVAILABLE: return jsonify({"error": "signals_engine not loaded"}), 500
+    try: return jsonify(sig_coins())
+    except Exception as e: return jsonify({"error": str(e)}), 500
+
 # ================= راه‌اندازی =================
 threads_lock = threading.Lock()
 threads_started = False
@@ -1369,31 +1419,7 @@ def init_background_threads():
         for fn in (start_ws, bot_logic_loop, grid_logic_loop, arb_bot_logic_loop, pump_dump_auto_loop):
             threading.Thread(target=fn, daemon=True).start()
         threads_started = True
-# ═══════════════════════════════════════════════════════════════
-# 🆕 Signals Engine (v7.3) — فقط خواندنی، بدون تداخل با Paper Trading
-# ═══════════════════════════════════════════════════════════════
-from signals_engine import analyze_signal, mtf_summary, scan_all_coins, list_tradable_coins, TF_MAP as SIG_TF_MAP
 
-@app.route('/signals/scan', methods=['GET'])
-def api_signals_scan():
-    return jsonify(scan_all_coins())
-
-@app.route('/signals/mtf/<symbol>', methods=['GET'])
-def api_signals_mtf(symbol):
-    return jsonify(mtf_summary(normalize_symbol(symbol)))
-
-@app.route('/signals/detail/<symbol>/<timeframe>', methods=['GET'])
-def api_signals_detail(symbol, timeframe):
-    if timeframe not in SIG_TF_MAP:
-        return jsonify({"error": "unsupported timeframe"}), 400
-    r = analyze_signal(normalize_symbol(symbol), timeframe)
-    if not r:
-        return jsonify({"error": "insufficient data"}), 404
-    return jsonify(r)
-
-@app.route('/signals/coins', methods=['GET'])
-def api_signals_coins():
-    return jsonify(list_tradable_coins())
 @app.before_request
 def ensure_threads():
     if not threads_started: init_background_threads()
