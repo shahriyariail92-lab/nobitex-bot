@@ -1369,7 +1369,31 @@ def init_background_threads():
         for fn in (start_ws, bot_logic_loop, grid_logic_loop, arb_bot_logic_loop, pump_dump_auto_loop):
             threading.Thread(target=fn, daemon=True).start()
         threads_started = True
+# ═══════════════════════════════════════════════════════════════
+# 🆕 Signals Engine (v7.3) — فقط خواندنی، بدون تداخل با Paper Trading
+# ═══════════════════════════════════════════════════════════════
+from signals_engine import analyze_signal, mtf_summary, scan_all_coins, list_tradable_coins, TF_MAP as SIG_TF_MAP
 
+@app.route('/signals/scan', methods=['GET'])
+def api_signals_scan():
+    return jsonify(scan_all_coins())
+
+@app.route('/signals/mtf/<symbol>', methods=['GET'])
+def api_signals_mtf(symbol):
+    return jsonify(mtf_summary(normalize_symbol(symbol)))
+
+@app.route('/signals/detail/<symbol>/<timeframe>', methods=['GET'])
+def api_signals_detail(symbol, timeframe):
+    if timeframe not in SIG_TF_MAP:
+        return jsonify({"error": "unsupported timeframe"}), 400
+    r = analyze_signal(normalize_symbol(symbol), timeframe)
+    if not r:
+        return jsonify({"error": "insufficient data"}), 404
+    return jsonify(r)
+
+@app.route('/signals/coins', methods=['GET'])
+def api_signals_coins():
+    return jsonify(list_tradable_coins())
 @app.before_request
 def ensure_threads():
     if not threads_started: init_background_threads()
