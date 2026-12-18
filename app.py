@@ -1435,7 +1435,42 @@ def init_background_threads():
 @app.before_request
 def ensure_threads():
     if not threads_started: init_background_threads()
-
+# 🆕 Fallback بازار از نوبیتکس برای وقتی CoinGecko در دسترس نیست
+@app.route('/market_crypto', methods=['GET'])
+def api_market_crypto():
+    try:
+        res = requests.get("https://apiv2.nobitex.ir/market/stats", timeout=10)
+        stats = res.json().get('stats', {})
+        coins = []
+        for sym, info in stats.items():
+            if not sym.endswith('-usdt'): continue
+            try:
+                base = sym.replace('-usdt', '').upper()
+                latest = float(info.get('latest') or 0)
+                vol = float(info.get('volumeDst') or 0)
+                if latest <= 0 or vol < 10000: continue
+                change = float(info.get('dayChange') or 0)
+                high = float(info.get('dayHigh') or latest)
+                low = float(info.get('dayLow') or latest)
+                coins.append({
+                    "id": base.lower(),
+                    "symbol": base.lower(),
+                    "name": base,
+                    "image": f"https://ui-avatars.com/api/?name={base}&background=1E293B&color=38BDF8&bold=true&size=64",
+                    "current_price": latest,
+                    "price_change_percentage_24h": change,
+                    "high_24h": high,
+                    "low_24h": low,
+                    "total_volume": vol,
+                    "sparkline_in_7d": None,
+                    "source": "nobitex"
+                })
+            except Exception:
+                continue
+        coins.sort(key=lambda x: x['total_volume'], reverse=True)
+        return jsonify(coins[:100])
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 if __name__ == '__main__':
     init_background_threads()
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)), threaded=True)
