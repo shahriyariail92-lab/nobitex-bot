@@ -82,7 +82,7 @@ BALE_CHAT_ID = os.environ.get('BALE_CHAT_ID', '').strip()
 NOBITEX_API_KEY = os.environ.get('NOBITEX_API_KEY', '').strip()
 NOBITEX_SECRET_KEY = os.environ.get('NOBITEX_SECRET_KEY', '').strip()
 
-print(f"🚀 STARTUP v7.3 | PAPER={PAPER_TRADE_MODE} | API={bool(NOBITEX_API_KEY)} | SECRET={bool(NOBITEX_SECRET_KEY)} | SIGNALS={SIGNALS_ENGINE_AVAILABLE}", flush=True)
+print(f"🚀 STARTUP v7.3.1 | PAPER={PAPER_TRADE_MODE} | API={bool(NOBITEX_API_KEY)} | SECRET={bool(NOBITEX_SECRET_KEY)} | SIGNALS={SIGNALS_ENGINE_AVAILABLE}", flush=True)
 
 # ================= دیتابیس =================
 db_url_str = os.environ.get('DATABASE_URL', 'sqlite:///local.db').strip()
@@ -160,20 +160,23 @@ class ArbBotState(db.Model):
     logs = db.Column(db.Text, default="[Arb] Ready.")
 
 def ensure_db_schema():
-    """اطمینان از وجود ستون‌های جدید + 🆕 فعال‌سازی WAL برای جلوگیری از database locked"""
+    """اطمینان از وجود ستون‌های جدید + فعال‌سازی WAL برای جلوگیری از database locked"""
     try:
-        if db_url_str.startswith("sqlite"):
-            with db.engine.connect() as conn:
-                # 🆕 WAL mode + busy_timeout
-                try:
-                    conn.execute(text("PRAGMA journal_mode=WAL;"))
-                    conn.execute(text("PRAGMA synchronous=NORMAL;"))
-                    conn.execute(text("PRAGMA busy_timeout=30000;"))
-                    conn.commit()
-                    print("✅ SQLite WAL mode enabled", flush=True)
-                except Exception as wal_e:
-                    print(f"⚠️ WAL setup warning: {wal_e}", flush=True)
+        if not db_url_str.startswith("sqlite"):
+            return
+        with db.engine.connect() as conn:
+            # WAL setup (ممکن است در صورت قفل بودن خطا بدهد، اما مانع ادامه کار نشود)
+            try:
+                conn.execute(text("PRAGMA journal_mode=WAL;"))
+                conn.execute(text("PRAGMA synchronous=NORMAL;"))
+                conn.execute(text("PRAGMA busy_timeout=30000;"))
+                conn.commit()
+                print("✅ SQLite WAL mode enabled", flush=True)
+            except Exception as wal_e:
+                print(f"⚠️ WAL setup warning: {wal_e}", flush=True)
 
+            # مهاجرت bot_state
+            try:
                 cols = [r[1] for r in conn.execute(text("PRAGMA table_info(bot_state)")).fetchall()]
                 migrations = [
                     ('last_trade_time', 'FLOAT DEFAULT 0.0'),
@@ -186,17 +189,26 @@ def ensure_db_schema():
                 for col_name, col_type in migrations:
                     if cols and col_name not in cols:
                         conn.execute(text(f"ALTER TABLE bot_state ADD COLUMN {col_name} {col_type}"))
+                        conn.commit()
+                        print(f"➕ bot_state.{col_name} added", flush=True)
+            except Exception as e:
+                print(f"⚠️ bot_state migration error: {e}", flush=True)
 
+            # مهاجرت trade_history (جداگانه و با commit مستقل)
+            try:
                 th_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(trade_history)")).fetchall()]
                 for col_name, col_type in [('strategy_name', "VARCHAR(30) DEFAULT ''"), ('is_paper', 'BOOLEAN DEFAULT 0')]:
                     if th_cols and col_name not in th_cols:
                         conn.execute(text(f"ALTER TABLE trade_history ADD COLUMN {col_name} {col_type}"))
-                conn.commit()
+                        conn.commit()
+                        print(f"➕ trade_history.{col_name} added", flush=True)
+            except Exception as e:
+                print(f"⚠️ trade_history migration error: {e}", flush=True)
     except Exception as e:
-        print(f"Schema: {e}", flush=True)
+        print(f"Schema migration fatal: {e}", flush=True)
 
 def get_state():
-    """🆕 با try/except و rollback برای جلوگیری از خطای database locked"""
+    """با try/except و rollback برای جلوگیری از خطای database locked"""
     try:
         state = BotState.query.first()
         if not state:
@@ -231,7 +243,7 @@ def get_nobitex_headers(method, path, body_str=""):
         print(f"❌ Signature: {e}", flush=True); return None
     return {"Nobitex-Key": NOBITEX_API_KEY, "Nobitex-Signature": sig,
             "Nobitex-Timestamp": ts, "Content-Type": "application/json",
-            "User-Agent": "TraderBot/Pro-7.3.0"}
+            "User-Agent": "TraderBot/Pro-7.3.1"}
 
 # ================= توابع کمکی =================
 def normalize_symbol(sym):
@@ -791,7 +803,7 @@ def pre_trade_check_v722(symbol, entry, sl, tp1):
 
     return len(reasons) == 0, reasons
 
-# ================= Movers Hunter =================
+# ================= Movers Hunter (🆕 v7.3.1 تفکیک Gainers/Losers) =================
 def get_nobitex_movers():
     try:
         data = requests.get("https://apiv2.nobitex.ir/market/stats", timeout=8).json().get('stats', {})
@@ -804,8 +816,9 @@ def get_nobitex_movers():
                     if latest > 0 and vol > MIN_LIQUIDITY_USDT:
                         pairs.append({"symbol": sym.replace("-usdt", "").upper(), "price": latest, "change": ch, "volume": vol})
                 except Exception: continue
-        pairs.sort(key=lambda x: x['change'], reverse=True)
-        return {"gainers": pairs[:8], "losers": list(reversed(pairs[-8:]))}
+        gainers = sorted([p for p in pairs if p['change'] > 0], key=lambda x: x['change'], reverse=True)[:8]
+        losers = sorted([p for p in pairs if p['change'] < 0], key=lambda x: x['change'])[:8]
+        return {"gainers": gainers, "losers": losers}
     except Exception: return {"gainers": [], "losers": []}
 
 def try_open_movers_position(state, movers_cache):
@@ -1207,7 +1220,6 @@ def get_journal():
         "has_next": tp.has_next
     })
 
-# 🆕 dashboard_stats با try/except برای جلوگیری از خطای 500
 @app.route('/dashboard_stats', methods=['GET'])
 def dashboard_stats():
     try:
@@ -1368,7 +1380,7 @@ def analyze_chart():
     except Exception as e: return jsonify({"error": str(e)}), 500
 
 # ═══════════════════════════════════════════════════════════════
-# 🆕 Signals Engine Routes (v7.3) — فقط خواندنی
+# Signals Engine Routes (v7.3) — فقط خواندنی
 # ═══════════════════════════════════════════════════════════════
 @app.route('/signals/scan', methods=['GET'])
 def api_signals_scan():
