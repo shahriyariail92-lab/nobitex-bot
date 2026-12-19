@@ -1,20 +1,17 @@
 """
-signals_engine.py — Multi-Timeframe Signal Engine (v7.3.1)
+signals_engine.py — Multi-Timeframe Signal Engine (v7.3.2)
 ==========================================================
-- v7.3.1: گیت ضدپامپ (RSI اشباع، BB بالا، فضای کم تا مقاومت، حجم پایین)
-- کاملاً مستقل و فقط‌خواندنی — هیچ تداخلی با ربات Paper Trading ندارد
+- گیت ضدپامپ در امتیاز تجمیعی لحاظ می‌شود
+- وتوی حجم مرده (< 0.3x) در دو تایم‌فریم یا بیشتر
+- وتوی RSI اشباع (>= 75) در امتیاز تجمیعی
+- رفع تناقض بین BUY/STRONG_BUY و BUY_WEAK
 """
 
 import time
 import requests
-from collections import defaultdict
 
 NOBITEX_API = "https://apiv2.nobitex.ir"
 TF_MAP = {"5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440}
-
-# ═══════════════════════════════════════════════════════
-# اندیکاتورها
-# ═══════════════════════════════════════════════════════
 
 def ema(p, n):
     if len(p) < n: return None
@@ -45,15 +42,13 @@ def adx(h, l, c, n=14):
         mdm.append(dn if dn > u and dn > 0 else 0)
     a = sum(tr[-n:])/n
     if a == 0: return 0
-    pdi = (sum(pdm[-n:])/n)/a*100
-    mdi = (sum(mdm[-n:])/n)/a*100
+    pdi = (sum(pdm[-n:])/n)/a*100; mdi = (sum(mdm[-n:])/n)/a*100
     return abs(pdi-mdi)/(pdi+mdi)*100 if (pdi+mdi) > 0 else 0
 
 def supertrend(h, l, c, n=10, m=3):
     if len(c) < n+1: return None
     tr = [max(h[i]-l[i], abs(h[i]-c[i-1]), abs(l[i]-c[i-1])) for i in range(1, len(c))]
-    a = sum(tr[-n:])/n
-    hl2 = (h[-1]+l[-1])/2
+    a = sum(tr[-n:])/n; hl2 = (h[-1]+l[-1])/2
     return 1 if c[-1] > hl2 - m*a else -1
 
 def pivots(h, l, lb=3):
@@ -91,46 +86,33 @@ def candle_pattern(o, h, l, c):
     if b1/rg < 0.1: return "doji"
     return "none"
 
-# ═══════════════════════════════════════════════════════
-# دریافت داده
-# ═══════════════════════════════════════════════════════
-
 def fetch_ohlc(symbol, resolution, limit=250):
     end = int(time.time())
     start = end - limit * resolution * 60
     url = f"{NOBITEX_API}/market/udf/history?symbol={symbol}&resolution={resolution}&from={start}&to={end}"
     try:
         r = requests.get(url, timeout=10)
-        if r.status_code == 200 and r.json().get('s') == 'ok':
+        if r.status_code == 200 and r.json().get("s") == "ok":
             d = r.json()
-            return {"open": d['o'], "high": d['h'], "low": d['l'], "close": d['c'], "volume": d['v']}
+            return {"open": d["o"], "high": d["h"], "low": d["l"], "close": d["c"], "volume": d["v"]}
     except Exception:
         pass
     return None
 
-# ═══════════════════════════════════════════════════════
-# تحلیل سیگنال یک تایم‌فریم (v7.3.1 با گیت ضدپامپ)
-# ═══════════════════════════════════════════════════════
-
 def analyze_signal(symbol, tf_key="1h"):
     tf = TF_MAP.get(tf_key, 60)
     o = fetch_ohlc(symbol, tf, 250)
-    if not o or len(o['close']) < 60:
+    if not o or len(o["close"]) < 60:
         return None
 
-    c, h, l, op, v = o['close'], o['high'], o['low'], o['open'], o['volume']
+    c, h, l, op, v = o["close"], o["high"], o["low"], o["open"], o["volume"]
     cur = c[-1]
-    if cur <= 0:
-        return None
-
+    if cur <= 0: return None
     a = atr(h, l, c, 14)
-    if not a:
-        return None
+    if not a: return None
 
     e9 = ema(c, 9); e21 = ema(c, 21); e50 = ema(c, 50); e200 = ema(c, 200)
-    rsi_v = rsi(c)
-    adx_v = adx(h, l, c)
-    st = supertrend(h, l, c)
+    rsi_v = rsi(c); adx_v = adx(h, l, c); st = supertrend(h, l, c)
 
     macd_line = 0; macd_signal = 0
     if len(c) >= 26:
@@ -145,8 +127,7 @@ def analyze_signal(symbol, tf_key="1h"):
 
     sma20 = sum(c[-20:])/20
     sd = (sum((x-sma20)**2 for x in c[-20:])/20) ** 0.5
-    bb_upper = sma20 + 2*sd
-    bb_lower = sma20 - 2*sd
+    bb_upper = sma20 + 2*sd; bb_lower = sma20 - 2*sd
     bb_pct = (cur - bb_lower)/(bb_upper - bb_lower)*100 if (bb_upper - bb_lower) > 0 else 50
 
     avg_v = sum(v[-20:])/20 if sum(v[-20:]) > 0 else 1
@@ -159,64 +140,37 @@ def analyze_signal(symbol, tf_key="1h"):
     bull = 0; bear = 0
     rb = []; rr = []
 
-    # ۱. EMA alignment (max 25)
     if e9 and e21 and e50:
-        if cur > e9 > e21 > e50:
-            bull += 25; rb.append("EMA کامل صعودی")
-        elif cur < e9 < e21 < e50:
-            bear += 25; rr.append("EMA کامل نزولی")
-        elif e9 > e21 > e50:
-            bull += 18; rb.append("EMA9>21>50")
-        elif e9 < e21 < e50:
-            bear += 18; rr.append("EMA9<21<50")
-        elif e9 > e21:
-            bull += 10; rb.append("EMA9>21")
-        elif e9 < e21:
-            bear += 10; rr.append("EMA9<21")
+        if cur > e9 > e21 > e50: bull += 25; rb.append("EMA کامل صعودی")
+        elif cur < e9 < e21 < e50: bear += 25; rr.append("EMA کامل نزولی")
+        elif e9 > e21 > e50: bull += 18; rb.append("EMA9>21>50")
+        elif e9 < e21 < e50: bear += 18; rr.append("EMA9<21<50")
+        elif e9 > e21: bull += 10; rb.append("EMA9>21")
+        elif e9 < e21: bear += 10; rr.append("EMA9<21")
 
-    # ۲. EMA200 (max 15)
     if e200:
-        if cur > e200 * 1.02:
-            bull += 15; rb.append("قیمت بالای EMA200")
-        elif cur < e200 * 0.98:
-            bear += 15; rr.append("قیمت زیر EMA200")
-        else:
-            bull += 5; rb.append("نزدیک EMA200")
+        if cur > e200 * 1.02: bull += 15; rb.append("قیمت بالای EMA200")
+        elif cur < e200 * 0.98: bear += 15; rr.append("قیمت زیر EMA200")
+        else: bull += 5; rb.append("نزدیک EMA200")
 
-    # ۳. 🆕 RSI سخت‌گیرانه‌تر (محافظت از پامپ)
-    if rsi_v >= 80:
-        bear += 40; rr.append(f"RSI اشباع خرید شدید ({rsi_v:.1f}) - خطر ریزش")
-    elif rsi_v >= 70:
-        bear += 20; rr.append(f"RSI اشباع خرید ({rsi_v:.1f})")
-    elif rsi_v <= 20:
-        bull += 30; rb.append(f"RSI اشباع فروش شدید ({rsi_v:.1f})")
-    elif rsi_v <= 30:
-        bull += 15; rb.append(f"RSI اشباع فروش ({rsi_v:.1f})")
-    elif rsi_v < 40:
-        bull += 10; rb.append(f"RSI پایین ({rsi_v:.1f})")
-    elif rsi_v > 60:
-        bear += 10; rr.append(f"RSI بالا ({rsi_v:.1f})")
+    if rsi_v >= 80: bear += 40; rr.append(f"RSI اشباع خرید شدید ({rsi_v:.1f})")
+    elif rsi_v >= 70: bear += 20; rr.append(f"RSI اشباع خرید ({rsi_v:.1f})")
+    elif rsi_v <= 20: bull += 30; rb.append(f"RSI اشباع فروش شدید ({rsi_v:.1f})")
+    elif rsi_v <= 30: bull += 15; rb.append(f"RSI اشباع فروش ({rsi_v:.1f})")
+    elif rsi_v < 40: bull += 10; rb.append(f"RSI پایین ({rsi_v:.1f})")
+    elif rsi_v > 60: bear += 10; rr.append(f"RSI بالا ({rsi_v:.1f})")
     else:
         if rsi_v > 50: bull += 5; rb.append(f"RSI بالای 50 ({rsi_v:.1f})")
         else: bear += 5; rr.append(f"RSI زیر 50 ({rsi_v:.1f})")
 
-    # ۴. MACD (max 15)
-    if macd_line > macd_signal and macd_line > 0:
-        bull += 15; rb.append("MACD صعودی و مثبت")
-    elif macd_line > macd_signal:
-        bull += 8; rb.append("کراس MACD صعودی")
-    elif macd_line < macd_signal and macd_line < 0:
-        bear += 15; rr.append("MACD نزولی و منفی")
-    else:
-        bear += 8; rr.append("کراس MACD نزولی")
+    if macd_line > macd_signal and macd_line > 0: bull += 15; rb.append("MACD صعودی و مثبت")
+    elif macd_line > macd_signal: bull += 8; rb.append("کراس MACD صعودی")
+    elif macd_line < macd_signal and macd_line < 0: bear += 15; rr.append("MACD نزولی و منفی")
+    else: bear += 8; rr.append("کراس MACD نزولی")
 
-    # ۵. Supertrend (max 15)
-    if st == 1:
-        bull += 15; rb.append("Supertrend صعودی")
-    elif st == -1:
-        bear += 15; rr.append("Supertrend نزولی")
+    if st == 1: bull += 15; rb.append("Supertrend صعودی")
+    elif st == -1: bear += 15; rr.append("Supertrend نزولی")
 
-    # ۶. ADX (max 10)
     if adx_v > 30:
         if bull > bear: bull += 10; rb.append(f"روند قوی (ADX {adx_v:.1f})")
         else: bear += 10; rr.append(f"روند قوی نزولی (ADX {adx_v:.1f})")
@@ -224,7 +178,6 @@ def analyze_signal(symbol, tf_key="1h"):
         if bull > bear: bull += 5; rb.append(f"روند متوسط (ADX {adx_v:.1f})")
         else: bear += 5; rr.append(f"روند نزولی متوسط (ADX {adx_v:.1f})")
 
-    # ۷. حجم (max 10)
     if vr > 2.0:
         if c[-1] > c[-2]: bull += 10; rb.append(f"حجم انفجاری خرید ({vr:.1f}x)")
         else: bear += 10; rr.append(f"حجم انفجاری فروش ({vr:.1f}x)")
@@ -232,46 +185,35 @@ def analyze_signal(symbol, tf_key="1h"):
         if c[-1] > c[-2]: bull += 5; rb.append(f"حجم بالا خرید ({vr:.1f}x)")
         else: bear += 5; rr.append(f"حجم بالا فروش ({vr:.1f}x)")
 
-    # ۸. ساختار (max 10)
     if struct == "uptrend": bull += 10; rb.append("ساختار HH/HL")
     elif struct == "downtrend": bear += 10; rr.append("ساختار LH/LL")
 
-    # ۹. الگو کندلی (max 5)
     if pat in ("bull_engulf", "hammer"): bull += 5; rb.append(f"الگوی {pat}")
     elif pat in ("bear_engulf", "shooting_star"): bear += 5; rr.append(f"الگوی {pat}")
 
-    # ۱۰. 🆕 Bollinger سخت‌گیرانه‌تر
-    if bb_pct > 95:
-        bear += 25; rr.append("بالای باند بالای BB (خطر پامپ)")
-    elif bb_pct > 85:
-        bear += 10; rr.append("نزدیک باند بالا BB")
-    elif bb_pct < 5:
-        bull += 25; rb.append("زیر باند پایین BB (فرصت برگشت)")
-    elif bb_pct < 15:
-        bull += 10; rb.append("نزدیک باند پایین BB")
+    if bb_pct > 95: bear += 25; rr.append("بالای باند بالای BB (خطر پامپ)")
+    elif bb_pct > 85: bear += 10; rr.append("نزدیک باند بالا BB")
+    elif bb_pct < 5: bull += 25; rb.append("زیر باند پایین BB (فرصت برگشت)")
+    elif bb_pct < 15: bull += 10; rb.append("نزدیک باند پایین BB")
 
-    # ۱۱. 🆕 جریمه حجم پایین در روند صعودی
     if vr < 0.5 and bull > bear:
         bear += 15; rr.append(f"حجم بسیار پایین ({vr:.2f}x) - عدم تایید حرکت")
 
     net = bull - bear
 
-    # 🆕 ۱۲. گیت ضدپامپ
+    # گیت ضدپامپ
     near_res_pct = ((res - cur) / cur * 100) if res else None
     anti_pump = []
-    if rsi_v >= 78:
-        anti_pump.append(f"RSI {rsi_v:.1f} ≥ 78")
-    if bb_pct >= 90:
-        anti_pump.append(f"BB {bb_pct:.1f}% ≥ 90")
+    if rsi_v >= 78: anti_pump.append(f"RSI {rsi_v:.1f} ≥ 78")
+    if bb_pct >= 90: anti_pump.append(f"BB {bb_pct:.1f}% ≥ 90")
     if near_res_pct is not None and near_res_pct < 1.5 and net > 0:
         anti_pump.append(f"مقاومت {near_res_pct:.2f}% < 1.5%")
     if anti_pump:
         rr.append("⚠️ گیت ضدپامپ: " + " · ".join(anti_pump))
-        if net >= 60: net = 45      # BUY_STRONG → BUY
-        elif net >= 40: net = 25    # BUY → BUY_WEAK
-        elif net >= 20: net = 0     # BUY_WEAK → NEUTRAL
+        if net >= 60: net = 45
+        elif net >= 40: net = 25
+        elif net >= 20: net = 0
 
-    # طبقه‌بندی نهایی
     if net >= 60: sig, label = "BUY_STRONG", "خرید قوی"
     elif net >= 40: sig, label = "BUY", "خرید"
     elif net >= 20: sig, label = "BUY_WEAK", "خرید ضعیف"
@@ -297,27 +239,21 @@ def analyze_signal(symbol, tf_key="1h"):
         "symbol": symbol, "timeframe": tf_key, "price": cur,
         "signal": sig, "label": label, "strength": abs(net),
         "net_score": net, "bull": bull, "bear": bear,
+        "anti_pump_active": len(anti_pump) > 0,
+        "anti_pump_reasons": anti_pump,
         "reasons_bull": rb, "reasons_bear": rr,
         "suggested_sl": round(sl, 8) if sl > 0 else 0,
         "suggested_tp1": round(tp1, 8) if tp1 > 0 else 0,
         "suggested_tp2": round(tp2, 8) if tp2 > 0 else 0,
         "risk_reward": round(rr_ratio, 2) if rr_ratio > 0 else 0,
         "indicators": {
-            "ema9": round(e9, 6) if e9 else None,
-            "ema21": round(e21, 6) if e21 else None,
-            "ema50": round(e50, 6) if e50 else None,
-            "ema200": round(e200, 6) if e200 else None,
-            "rsi": round(rsi_v, 1), "adx": round(adx_v, 1),
-            "supertrend": st,
-            "macd_line": round(macd_line, 6),
-            "macd_signal": round(macd_signal, 6),
-            "bb_upper": round(bb_upper, 6),
-            "bb_lower": round(bb_lower, 6),
-            "bb_position": round(bb_pct, 1),
-            "atr": round(a, 6),
-            "atr_pct": round(a/cur*100, 2),
-            "vol_ratio": round(vr, 2),
-            "structure": struct, "candle_pattern": pat,
+            "ema9": round(e9, 6) if e9 else None, "ema21": round(e21, 6) if e21 else None,
+            "ema50": round(e50, 6) if e50 else None, "ema200": round(e200, 6) if e200 else None,
+            "rsi": round(rsi_v, 1), "adx": round(adx_v, 1), "supertrend": st,
+            "macd_line": round(macd_line, 6), "macd_signal": round(macd_signal, 6),
+            "bb_upper": round(bb_upper, 6), "bb_lower": round(bb_lower, 6),
+            "bb_position": round(bb_pct, 1), "atr": round(a, 6), "atr_pct": round(a/cur*100, 2),
+            "vol_ratio": round(vr, 2), "structure": struct, "candle_pattern": pat,
         },
         "levels": {
             "support": round(sup, 6) if sup else None,
@@ -326,10 +262,6 @@ def analyze_signal(symbol, tf_key="1h"):
             "to_support_pct": round((cur-sup)/cur*100, 2) if sup else None,
         }
     }
-
-# ═══════════════════════════════════════════════════════
-# سیگنال تجمیعی ۳ تایم‌فریم
-# ═══════════════════════════════════════════════════════
 
 def mtf_summary(symbol):
     r15 = analyze_signal(symbol, "15m")
@@ -346,31 +278,58 @@ def mtf_summary(symbol):
     all_buy = len(signals) == 3 and all(s.startswith("BUY") for s in signals)
     all_sell = len(signals) == 3 and all(s.startswith("SELL") for s in signals)
 
-    if all_buy and total >= 40:
+    # 🆕 وتوی حجم مرده: اگر ۲+ تایم‌فریم حجم < 0.3x داشتند
+    dead_vol_count = sum(1 for tf in (r15, r1h, r4h)
+                         if tf and tf["indicators"]["vol_ratio"] < 0.3)
+    dead_market = dead_vol_count >= 2
+
+    # 🆕 گیت ضدپامپ تجمیعی
+    gates_active = sum(1 for tf in (r15, r1h, r4h) if tf and tf.get("anti_pump_active"))
+
+    # 🆕 RSI اشباع تجمیعی
+    rsi_overbought = sum(1 for tf in (r15, r1h, r4h)
+                         if tf and tf["indicators"]["rsi"] >= 75)
+
+    if dead_market:
+        overall, label = "NEUTRAL", "⏸ بازار مرده — حجم بسیار پایین"
+    elif all_buy and total >= 40 and gates_active == 0:
         overall, label = "BUY_STRONG", "🚀 خرید قوی — هم‌سویی ۳ تایم‌فریم"
-    elif all_sell and total <= -40:
+    elif all_sell and total <= -40 and gates_active == 0:
         overall, label = "SELL_STRONG", "🔻 فروش قوی — هم‌سویی ۳ تایم‌فریم"
-    elif total >= 30: overall, label = "BUY", "خرید"
-    elif total <= -30: overall, label = "SELL", "فروش"
-    elif total >= 15: overall, label = "BUY_WEAK", "خرید ضعیف"
-    elif total <= -15: overall, label = "SELL_WEAK", "فروش ضعیف"
-    else: overall, label = "NEUTRAL", "خنثی — منتظر بمانید"
+    elif total >= 30 and gates_active <= 1 and rsi_overbought == 0:
+        overall, label = "BUY", "خرید"
+    elif total <= -30:
+        overall, label = "SELL", "فروش"
+    elif total >= 15:
+        overall, label = "BUY_WEAK", "خرید ضعیف"
+    elif total <= -15:
+        overall, label = "SELL_WEAK", "فروش ضعیف"
+    else:
+        overall, label = "NEUTRAL", "خنثی — منتظر بمانید"
+
+    # اگر گیت ضدپامپ فعال بود، برچسب تنزل پیدا کند
+    if gates_active >= 2 and overall in ("BUY_STRONG", "BUY"):
+        overall = "BUY_WEAK" if overall == "BUY" else "NEUTRAL"
+        label = "⚠️ " + label + " (محدودشده با گیت)"
+
+    # اگر RSI اشباع در ≥۲ تایم‌فریم
+    if rsi_overbought >= 2 and overall in ("BUY_STRONG", "BUY"):
+        overall = "NEUTRAL"
+        label = "⏸ RSI اشباع در چند تایم‌فریم — منتظر اصلاح"
 
     return {
         "symbol": symbol, "overall": overall, "label": label,
-        "total_score": round(total, 1),
-        "confidence": round(min(100, abs(total)), 1),
+        "total_score": round(total, 1), "confidence": round(min(100, abs(total)), 1),
         "alignment": {
             "all_aligned": all_buy or all_sell,
             "bull_count": sum(1 for s in signals if s.startswith("BUY")),
             "bear_count": sum(1 for s in signals if s.startswith("SELL")),
         },
+        "gates_active": gates_active,
+        "dead_market": dead_market,
+        "rsi_overbought_tfs": rsi_overbought,
         "timeframes": {"short_15m": r15, "medium_1h": r1h, "long_4h": r4h}
     }
-
-# ═══════════════════════════════════════════════════════
-# اسکن کل بازار
-# ═══════════════════════════════════════════════════════
 
 _scan_cache = {"time": 0, "data": []}
 _SCAN_TTL = 300
@@ -380,12 +339,10 @@ def scan_all_coins(force=False):
     now = time.time()
     if not force and now - _scan_cache["time"] < _SCAN_TTL:
         return _scan_cache["data"]
-
     try:
         stats = requests.get(f"{NOBITEX_API}/market/stats", timeout=10).json().get('stats', {})
     except Exception:
         return []
-
     pairs = []
     for sym, info in stats.items():
         if not sym.endswith('-usdt'): continue
@@ -394,29 +351,18 @@ def scan_all_coins(force=False):
             if vol < 100000: continue
             latest = float(info.get('latest') or 0)
             if latest <= 0: continue
-            pairs.append({
-                "symbol": sym.replace('-usdt','').upper() + "USDT",
-                "price": latest,
-                "change_24h": float(info.get('dayChange') or 0),
-                "volume": vol,
-            })
-        except Exception:
-            continue
-
+            pairs.append({"symbol": sym.replace('-usdt','').upper() + "USDT", "price": latest,
+                          "change_24h": float(info.get('dayChange') or 0), "volume": vol})
+        except Exception: continue
     pairs.sort(key=lambda x: x['volume'], reverse=True)
     pairs = pairs[:25]
-
     results = []
     for p in pairs:
         try:
             m = mtf_summary(p["symbol"])
-            m["price"] = p["price"]
-            m["change_24h"] = p["change_24h"]
-            m["volume"] = p["volume"]
+            m["price"] = p["price"]; m["change_24h"] = p["change_24h"]; m["volume"] = p["volume"]
             results.append(m)
-        except Exception:
-            continue
-
+        except Exception: continue
     results.sort(key=lambda x: x["confidence"], reverse=True)
     _scan_cache = {"time": now, "data": results}
     return results
@@ -432,14 +378,11 @@ def list_tradable_coins():
         try:
             vol = float(info.get('volumeDst') or 0)
             if vol < 50000: continue
-            coins.append({
-                "symbol": sym.replace('-usdt','').upper() + "USDT",
-                "name": sym.replace('-usdt','').upper(),
-                "price": float(info.get('latest') or 0),
-                "change_24h": float(info.get('dayChange') or 0),
-                "volume_usdt": vol,
-            })
-        except Exception:
-            continue
+            coins.append({"symbol": sym.replace('-usdt','').upper() + "USDT",
+                          "name": sym.replace('-usdt','').upper(),
+                          "price": float(info.get('latest') or 0),
+                          "change_24h": float(info.get('dayChange') or 0),
+                          "volume_usdt": vol})
+        except Exception: continue
     coins.sort(key=lambda x: x['volume_usdt'], reverse=True)
     return coins[:60]
