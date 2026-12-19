@@ -1,10 +1,30 @@
-Flask
-Flask-Cors
-Flask-SQLAlchemy
-psycopg2-binary
-google-genai
-groq
-Pillow
-requests
+# ═══════════════════════════════════════════════════════════════
+# Technicalist Pro — Python Dependencies
+# Last updated: fix cryptography (critical for Nobitex signature)
+# ═══════════════════════════════════════════════════════════════
+
+# ─── Web Framework ─────────────────────────────────────────────
+Flask>=3.0.0,<4.0.0
+Flask-Cors>=4.0.0,<5.0.0
+Flask-SQLAlchemy>=3.1.0,<4.0.0
+
+# ─── Database ──────────────────────────────────────────────────
+psycopg2-binary>=2.9.9
+
+# ─── HTTP / WebSocket ──────────────────────────────────────────
+requests>=2.31.0
+websocket-client>=1.6.0
+
+# ─── Crypto (🔴 CRITICAL: Nobitex Ed25519 signature) ──────────
+cryptography>=42.0.0
+
+# ─── AI / Vision ───────────────────────────────────────────────
+google-genai>=1.0.0
+groq>=0.4.0
+Pillow>=10.0.0
+
+# ─── Production Server ─────────────────────────────────────────
 gunicorn==21.2.0
-websocket-client
+
+# ─── Environment loader (optional but recommended) ─────────────
+python-dotenv>=1.0.0
