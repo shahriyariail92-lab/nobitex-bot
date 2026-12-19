@@ -1,11 +1,11 @@
 """
-asset_advisor.py — Comprehensive Held-Asset Advisor (v8.0)
-==========================================================
-- کاملاً مستقل و فقط‌خواندنی
-- الگوهای کلاسیک: Double Top/Bottom، Head&Shoulders، Triangle، Flag، Breakout، Cross
-- S/R خوشه‌ای، فیبوناچی، ۱۰+ اندیکاتور
-- توصیه نهایی: STRONG_BUY / BUY / HOLD / REDUCE / SELL
-- خروجی شامل داده نمودار برای رسم در UI
+asset_advisor.py — Comprehensive Held-Asset Advisor (v8.0.2)
+============================================================
+- TP1 هرگز زیر قیمت فعلی نمی‌رود (رفع باگ بحرانی)
+- حالت Breakout Mode وقتی مقاومت نزدیک است
+- فقط الگوی غالب تشخیص داده می‌شود (رفع تناقض سقف+کف دوقلو)
+- پیشنهاد ورود روی ری‌تست بعد از شکست
+- راهنمای تریلینگ استاپ در صورت داشتن پوزیشن
 """
 
 import time
@@ -14,10 +14,9 @@ import requests
 NOBITEX_API = "https://apiv2.nobitex.ir"
 TF_MAP = {"15m": 15, "1h": 60, "4h": 240, "1d": 1440}
 
-# ═════════════════════════════════════════════════════
+# ═══════════════════════════════════════════
 # اندیکاتورها
-# ═════════════════════════════════════════════════════
-
+# ═══════════════════════════════════════════
 def ema(p, n):
     if len(p) < n: return None
     k = 2/(n+1); v = sum(p[:n])/n
@@ -105,10 +104,9 @@ def obv_trend(h, l, c, v, lookback=20):
     if recent[-1] < recent[0] * 0.95: return "down"
     return "flat"
 
-# ═════════════════════════════════════════════════════
-# ساختار، S/R خوشه‌ای، فیبوناچی
-# ═════════════════════════════════════════════════════
-
+# ═══════════════════════════════════════════
+# ساختار، S/R، فیبوناچی
+# ═══════════════════════════════════════════
 def find_pivots(h, l, lb=3):
     out = []
     for i in range(lb, len(h) - lb):
@@ -119,7 +117,6 @@ def find_pivots(h, l, lb=3):
     return out
 
 def cluster_levels(pivots, tolerance_pct=1.0):
-    """خوشه‌بندی سطوح نزدیک به هم. هر خوشه = سطح قوی."""
     if not pivots: return []
     prices = sorted([p["price"] for p in pivots])
     clusters = []
@@ -133,7 +130,6 @@ def cluster_levels(pivots, tolerance_pct=1.0):
     return [{"level": round(c["center"], 8), "strength": len(c["members"])} for c in clusters]
 
 def get_sr_levels(h, l, cur, lookback_bars=100):
-    """برگرداندن ۳ حمایت نزدیک و ۳ مقاومت نزدیک."""
     h_slice = h[-lookback_bars:]; l_slice = l[-lookback_bars:]
     pivots = find_pivots(h_slice, l_slice, 3)
     highs_p = [p for p in pivots if p["type"] == "high" and p["price"] > cur]
@@ -155,17 +151,14 @@ def fibonacci_levels(high, low):
     }
 
 def last_swing(h, l, lookback=50):
-    """آخرین سوئینگ معتبر (سقف و کف اخیر)."""
     if len(h) < lookback: return None, None
     h_slice = h[-lookback:]; l_slice = l[-lookback:]
-    return max(h_slice), min(l_slice)
+    return float(max(h_slice)), float(min(l_slice))
 
-# ═════════════════════════════════════════════════════
+# ═══════════════════════════════════════════
 # تشخیص الگوها
-# ═════════════════════════════════════════════════════
-
+# ═══════════════════════════════════════════
 def detect_double_top(h, l, c, lookback=80):
-    """سقف دوقلو: دو سقف نزدیک به هم، با گردن بین آن‌ها."""
     piv = find_pivots(h[-lookback:], l[-lookback:], 3)
     hp = [p for p in piv if p["type"] == "high"]
     if len(hp) < 2: return None
@@ -181,8 +174,8 @@ def detect_double_top(h, l, c, lookback=80):
         "type": "bearish", "confirmed": confirmed,
         "level": round((p1["price"] + p2["price"])/2, 8),
         "neckline": round(neckline, 8),
-        "desc": f"سقف دوقلو در ~{round((p1['price']+p2['price'])/2, 6)}؛ گردن {round(neckline,6)}"
-                + (" — تأیید شده (شکست گردن)" if confirmed else " — در انتظار شکست گردن")
+        "desc": f"سقف دوقلو ~{round((p1['price']+p2['price'])/2, 6)}؛ گردن {round(neckline,6)}"
+                + (" — تأیید شده" if confirmed else " — در انتظار شکست")
     }
 
 def detect_double_bottom(h, l, c, lookback=80):
@@ -201,12 +194,11 @@ def detect_double_bottom(h, l, c, lookback=80):
         "type": "bullish", "confirmed": confirmed,
         "level": round((p1["price"] + p2["price"])/2, 8),
         "neckline": round(neckline, 8),
-        "desc": f"کف دوقلو در ~{round((p1['price']+p2['price'])/2, 6)}؛ گردن {round(neckline,6)}"
-                + (" — تأیید شده (شکست گردن)" if confirmed else " — در انتظار شکست گردن")
+        "desc": f"کف دوقلو ~{round((p1['price']+p2['price'])/2, 6)}؛ گردن {round(neckline,6)}"
+                + (" — تأیید شده" if confirmed else " — در انتظار شکست")
     }
 
 def detect_hs(h, l, c, lookback=100):
-    """سر و شانه (Head & Shoulders) یا معکوس."""
     piv = find_pivots(h[-lookback:], l[-lookback:], 3)
     hp = [p for p in piv if p["type"] == "high"]
     if len(hp) < 3: return None
@@ -221,8 +213,8 @@ def detect_hs(h, l, c, lookback=100):
         "type": "bearish", "confirmed": confirmed,
         "level": round(hd["price"], 8),
         "neckline": round(neckline, 8),
-        "desc": f"سر و شانه در سر {round(hd['price'], 6)}؛ گردن {round(neckline,6)}"
-                + (" — تأیید شده" if confirmed else " — در انتظار شکست")
+        "desc": f"سر و شانه در {round(hd['price'], 6)}؛ گردن {round(neckline,6)}"
+                + (" — تأیید شده" if confirmed else " — در انتظار")
     }
 
 def detect_inverse_hs(h, l, c, lookback=100):
@@ -241,10 +233,10 @@ def detect_inverse_hs(h, l, c, lookback=100):
         "level": round(hd["price"], 8),
         "neckline": round(neckline, 8),
         "desc": f"سر و شانه معکوس در {round(hd['price'], 6)}؛ گردن {round(neckline,6)}"
-                + (" — تأیید شده" if confirmed else " — در انتظار شکست")
+                + (" — تأیید شده" if confirmed else " — در انتظار")
     }
 
-def detect_triangle(h, l, lookback=60):
+def detect_triangle(h, l, c=None, lookback=60):
     piv = find_pivots(h[-lookback:], l[-lookback:], 3)
     hp = [p for p in piv if p["type"] == "high"][-3:]
     lp = [p for p in piv if p["type"] == "low"][-3:]
@@ -252,30 +244,23 @@ def detect_triangle(h, l, lookback=60):
     highs_dec = hp[-1]["price"] < hp[-2]["price"] < hp[-3]["price"]
     lows_inc = lp[-1]["price"] > lp[-2]["price"] > lp[-3]["price"]
     if highs_dec and lows_inc:
-        return {
-            "name": "Symmetrical Triangle", "name_fa": "مثلث متقارن",
-            "type": "neutral", "confirmed": False,
-            "desc": "مثلث متقارن — منتظر شکست به هر سمت با حجم"
-        }
+        return {"name": "Symmetrical Triangle", "name_fa": "مثلث متقارن",
+                "type": "neutral", "confirmed": False,
+                "desc": "مثلث متقارن — منتظر شکست با حجم"}
     highs_flat = abs(hp[-1]["price"] - hp[-3]["price"])/hp[-3]["price"]*100 < 1.5
     if highs_flat and lows_inc:
-        return {
-            "name": "Ascending Triangle", "name_fa": "مثلث صعودی",
-            "type": "bullish", "confirmed": False,
-            "desc": "مثلث صعودی — فشار خرید"
-        }
+        return {"name": "Ascending Triangle", "name_fa": "مثلث صعودی",
+                "type": "bullish", "confirmed": False,
+                "desc": "مثلث صعودی — فشار خرید"}
     lows_flat = abs(lp[-1]["price"] - lp[-3]["price"])/lp[-3]["price"]*100 < 1.5
     if lows_flat and highs_dec:
-        return {
-            "name": "Descending Triangle", "name_fa": "مثلث نزولی",
-            "type": "bearish", "confirmed": False,
-            "desc": "مثلث نزولی — فشار فروش"
-        }
+        return {"name": "Descending Triangle", "name_fa": "مثلث نزولی",
+                "type": "bearish", "confirmed": False,
+                "desc": "مثلث نزولی — فشار فروش"}
     return None
 
-def detect_flag(h, l, c, lookback=40):
-    """پرچم: حرکت شارپ + استراحت فشرده."""
-    if len(c) < lookback + 10: return None
+def detect_flag(h, l, c=None, lookback=40):
+    if len(c) < lookback + 15: return None
     impulse = (c[-lookback-5] - c[-lookback-15])/c[-lookback-15]*100 if len(c) > lookback+15 else 0
     consol_range = (max(h[-lookback:]) - min(l[-lookback:]))/c[-1]*100
     if abs(impulse) > 4.0 and consol_range < 2.5:
@@ -315,17 +300,16 @@ def detect_ema_cross(c):
     if e50 > e200 and e50_prev <= e200_prev:
         return {"name": "Golden Cross", "name_fa": "کراس طلایی",
                 "type": "bullish", "confirmed": True,
-                "desc": "EMA50 از EMA200 به سمت بالا عبور کرد — سیگنال صعودی بلندمدت"}
+                "desc": "EMA50 از EMA200 بالا عبور کرد — سیگنال صعودی بلندمدت"}
     if e50 < e200 and e50_prev >= e200_prev:
         return {"name": "Death Cross", "name_fa": "کراس مرگ",
                 "type": "bearish", "confirmed": True,
-                "desc": "EMA50 از EMA200 به سمت پایین عبور کرد — سیگنال نزولی بلندمدت"}
+                "desc": "EMA50 از EMA200 پایین عبور کرد — سیگنال نزولی بلندمدت"}
     return None
 
-# ═════════════════════════════════════════════════════
+# ═══════════════════════════════════════════
 # دریافت داده
-# ═════════════════════════════════════════════════════
-
+# ═══════════════════════════════════════════
 def fetch_ohlc(symbol, resolution, limit=250):
     end = int(time.time())
     start = end - limit * resolution * 60
@@ -339,10 +323,9 @@ def fetch_ohlc(symbol, resolution, limit=250):
         pass
     return None
 
-# ═════════════════════════════════════════════════════
+# ═══════════════════════════════════════════
 # تحلیل جامع
-# ═════════════════════════════════════════════════════
-
+# ═══════════════════════════════════════════
 def analyze_asset(symbol, entry_price=None, tf_key="1h"):
     tf = TF_MAP.get(tf_key, 60)
     o = fetch_ohlc(symbol, tf, 250)
@@ -355,7 +338,6 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
     if not a:
         return {"error": "ATR محاسبه نشد", "symbol": symbol}
 
-    # اندیکاتورها
     e9 = ema(c, 9); e21 = ema(c, 21); e50 = ema(c, 50); e200 = ema(c, 200)
     rsi_v = rsi(c)
     adx_v = adx(h, l, c)
@@ -366,13 +348,12 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
     avg_v = sum(v[-20:])/20 if sum(v[-20:]) > 0 else 1
     vr = v[-1]/avg_v if avg_v > 0 else 1
     obv_t = obv_trend(h, l, c, v)
+    atr_pct = a / cur * 100 if cur > 0 else 0
 
-    # ساختار و S/R
     sup_clusters, res_clusters = get_sr_levels(h, l, cur, 100)
     near_sup = sup_clusters[0]["level"] if sup_clusters else None
     near_res = res_clusters[0]["level"] if res_clusters else None
 
-    # فیبوناچی از آخرین سوئینگ
     swing_high, swing_low = last_swing(h, l, 50)
     fibs = fibonacci_levels(swing_high, swing_low) if swing_high and swing_low else None
 
@@ -387,63 +368,62 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
     r_cross = detect_ema_cross(c)
     if r_cross: patterns.append(r_cross)
 
-    # ═══════ امتیازدهی ═══════
+    # رفع تناقض: اگر هم سقف هم کف دوقلو بود، فقط قوی‌ترین/تأییدشده را نگه دار
+    has_dt = any("double_top" in p["name"].lower().replace(" ", "_") for p in patterns)
+    has_db = any("double_bottom" in p["name"].lower().replace(" ", "_") for p in patterns)
+    if has_dt and has_db:
+        confirmed_pat = [p for p in patterns if p.get("confirmed")]
+        if confirmed_pat:
+            patterns = confirmed_pat
+        else:
+            # نزدیک‌ترین گردن‌خط به قیمت را غالب انتخاب کن
+            def distance_to_neck(p):
+                nl = p.get("neckline")
+                return abs(cur - nl) if nl else 999
+            pattern_dt = next((p for p in patterns if "double_top" in p["name"].lower().replace(" ", "_")), None)
+            pattern_db = next((p for p in patterns if "double_bottom" in p["name"].lower().replace(" ", "_")), None)
+            if pattern_dt and pattern_db:
+                if distance_to_neck(pattern_dt) < distance_to_neck(pattern_db):
+                    patterns = [p for p in patterns if p is not pattern_db]
+                else:
+                    patterns = [p for p in patterns if p is not pattern_dt]
+
+    # امتیازدهی
     bull = 0; bear = 0
     reasons = []
 
-    # ۱. روند EMA (max 25)
     if e9 and e21 and e50:
-        if cur > e9 > e21 > e50:
-            bull += 25; reasons.append({"type": "bull", "text": "EMA کامل صعودی (قیمت>9>21>50)"})
-        elif cur < e9 < e21 < e50:
-            bear += 25; reasons.append({"type": "bear", "text": "EMA کامل نزولی (قیمت<9<21<50)"})
+        if cur > e9 > e21 > e50: bull += 25; reasons.append({"type": "bull", "text": "EMA کامل صعودی (قیمت>9>21>50)"})
+        elif cur < e9 < e21 < e50: bear += 25; reasons.append({"type": "bear", "text": "EMA کامل نزولی (قیمت<9<21<50)"})
         elif e9 > e21 > e50: bull += 15; reasons.append({"type": "bull", "text": "EMA9>21>50"})
         elif e9 < e21 < e50: bear += 15; reasons.append({"type": "bear", "text": "EMA9<21<50"})
 
-    # ۲. EMA200 (max 15)
     if e200:
-        if cur > e200 * 1.02:
-            bull += 15; reasons.append({"type": "bull", "text": "قیمت بالای EMA200"})
-        elif cur < e200 * 0.98:
-            bear += 15; reasons.append({"type": "bear", "text": "قیمت زیر EMA200"})
+        if cur > e200 * 1.02: bull += 15; reasons.append({"type": "bull", "text": "قیمت بالای EMA200"})
+        elif cur < e200 * 0.98: bear += 15; reasons.append({"type": "bear", "text": "قیمت زیر EMA200"})
 
-    # ۳. RSI (max 20)
-    if rsi_v >= 80:
-        bear += 30; reasons.append({"type": "bear", "text": f"RSI اشباع خرید شدید ({rsi_v:.1f}) — خطر ریزش"})
-    elif rsi_v >= 70:
-        bear += 15; reasons.append({"type": "bear", "text": f"RSI اشباع خرید ({rsi_v:.1f})"})
-    elif rsi_v <= 20:
-        bull += 25; reasons.append({"type": "bull", "text": f"RSI اشباع فروش شدید ({rsi_v:.1f}) — فرصت"})
-    elif rsi_v <= 30:
-        bull += 15; reasons.append({"type": "bull", "text": f"RSI اشباع فروش ({rsi_v:.1f})"})
-    elif rsi_v > 55:
-        bull += 8; reasons.append({"type": "bull", "text": f"RSI بالای 55 ({rsi_v:.1f})"})
-    elif rsi_v < 45:
-        bear += 8; reasons.append({"type": "bear", "text": f"RSI زیر 45 ({rsi_v:.1f})"})
+    if rsi_v >= 80: bear += 30; reasons.append({"type": "bear", "text": f"RSI اشباع خرید شدید ({rsi_v:.1f}) — خطر ریزش"})
+    elif rsi_v >= 70: bear += 15; reasons.append({"type": "bear", "text": f"RSI اشباع خرید ({rsi_v:.1f})"})
+    elif rsi_v <= 20: bull += 25; reasons.append({"type": "bull", "text": f"RSI اشباع فروش شدید ({rsi_v:.1f}) — فرصت"})
+    elif rsi_v <= 30: bull += 15; reasons.append({"type": "bull", "text": f"RSI اشباع فروش ({rsi_v:.1f})"})
+    elif rsi_v > 55: bull += 8; reasons.append({"type": "bull", "text": f"RSI بالای 55 ({rsi_v:.1f})"})
+    elif rsi_v < 45: bear += 8; reasons.append({"type": "bear", "text": f"RSI زیر 45 ({rsi_v:.1f})"})
 
-    # ۴. MACD (max 15)
     if ml is not None and ms is not None:
-        if ml > ms and ml > 0:
-            bull += 15; reasons.append({"type": "bull", "text": "MACD صعودی و مثبت"})
-        elif ml > ms:
-            bull += 8; reasons.append({"type": "bull", "text": "کراس صعودی MACD"})
-        elif ml < ms and ml < 0:
-            bear += 15; reasons.append({"type": "bear", "text": "MACD نزولی و منفی"})
-        elif ml < ms:
-            bear += 8; reasons.append({"type": "bear", "text": "کراس نزولی MACD"})
+        if ml > ms and ml > 0: bull += 15; reasons.append({"type": "bull", "text": "MACD صعودی و مثبت"})
+        elif ml > ms: bull += 8; reasons.append({"type": "bull", "text": "کراس صعودی MACD"})
+        elif ml < ms and ml < 0: bear += 15; reasons.append({"type": "bear", "text": "MACD نزولی و منفی"})
+        elif ml < ms: bear += 8; reasons.append({"type": "bear", "text": "کراس نزولی MACD"})
 
-    # ۵. Supertrend (max 15)
     if st == 1: bull += 15; reasons.append({"type": "bull", "text": "Supertrend صعودی"})
     elif st == -1: bear += 15; reasons.append({"type": "bear", "text": "Supertrend نزولی"})
 
-    # ۶. ADX (max 10)
     if adx_v > 30:
         if bull > bear: bull += 10; reasons.append({"type": "bull", "text": f"روند قوی (ADX {adx_v:.1f})"})
         else: bear += 10; reasons.append({"type": "bear", "text": f"روند نزولی قوی (ADX {adx_v:.1f})"})
     elif adx_v < 20:
         reasons.append({"type": "neutral", "text": f"بازار بی‌روند (ADX {adx_v:.1f})"})
 
-    # ۷. ساختار (max 15)
     piv = find_pivots(h[-100:], l[-100:], 3)
     hp = [p for p in piv if p["type"] == "high"][-2:]
     lp = [p for p in piv if p["type"] == "low"][-2:]
@@ -453,7 +433,6 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
         elif hp[-1]["price"] < hp[-2]["price"] and lp[-1]["price"] < lp[-2]["price"]:
             bear += 15; reasons.append({"type": "bear", "text": "ساختار LH/LL (روند نزولی)"})
 
-    # ۸. الگوها
     for p in patterns:
         if p["type"] == "bullish":
             w = 20 if p.get("confirmed") else 10
@@ -464,27 +443,26 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
             bear += w
             reasons.append({"type": "bear", "text": f"الگوی {p['name_fa']} ({p['desc']})"})
 
-    # ۹. حجم (max 10)
     if vr > 2.0:
         if c[-1] > c[-2]: bull += 10; reasons.append({"type": "bull", "text": f"حجم انفجاری خرید ({vr:.1f}x)"})
         else: bear += 10; reasons.append({"type": "bear", "text": f"حجم انفجاری فروش ({vr:.1f}x)"})
+    if vr < 0.3:
+        reasons.append({"type": "bear", "text": f"⚠️ حجم بسیار پایین ({vr:.2f}x) — بازار مرده"})
+        bear += 20
     if obv_t == "up": bull += 5
     elif obv_t == "down": bear += 5
 
-    # ۱۰. Bollinger (max 5)
     if bbu and bbl:
         bb_pct = (cur - bbl)/(bbu - bbl)*100
         if bb_pct > 90: bear += 15; reasons.append({"type": "bear", "text": f"چسبیده به باند بالای BB ({bb_pct:.0f}%)"})
         elif bb_pct < 10: bull += 15; reasons.append({"type": "bull", "text": f"چسبیده به باند پایین BB ({bb_pct:.0f}%)"})
 
-    # ۱۱. فضای سود تا مقاومت (max ±10)
     if near_res and near_sup:
         room_up = (near_res - cur)/cur*100
         room_dn = (cur - near_sup)/cur*100
         if room_up < 1.5: bear += 15; reasons.append({"type": "bear", "text": f"مقاومت نزدیک ({room_up:.1f}%)"})
         if room_dn < 1.5: bull += 10; reasons.append({"type": "bull", "text": f"حمایت نزدیک ({room_dn:.1f}%)"})
 
-    # ۱۲. موقعیت روی فیبوناچی
     if fibs:
         near_fib = None
         for k_, lvl in fibs.items():
@@ -493,15 +471,75 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
         if near_fib in ("0.382", "0.500", "0.618"):
             bull += 8; reasons.append({"type": "bull", "text": f"روی حمایت فیبوناچی {near_fib}"})
 
-    # ═══════ امتیاز نهایی ═══════
     total = bull + bear
     net = bull - bear
     score = round(net / max(total, 1) * 100, 1) if total > 0 else 0
 
-    # توصیه
-    if score >= 50:
+    # 🆕 گیت ضد رِنج / خواب
+    range_veto = []
+    if adx_v < 20:
+        range_veto.append(f"ADX {adx_v:.1f} < 20")
+    if atr_pct < 0.8:
+        range_veto.append(f"ATR {atr_pct:.2f}% < 0.8%")
+    if range_veto:
+        reasons.append({"type": "bear", "text": "⚠️ گیت ضد رِنج: " + " · ".join(range_veto)})
+        if score > 15:
+            score = 15.0
+
+    # 🆕 حالت Breakout
+    breakout_mode = False
+    if near_res and a > 0:
+        res_room_atr = (near_res - cur) / a
+        if res_room_atr < 1.5:
+            breakout_mode = True
+            reasons.append({"type": "bull", "text": f"🎯 حالت Breakout: مقاومت {round(near_res, 6)} فقط {round(res_room_atr, 1)} ATR بالاتر"})
+
+    # ─── محاسبه SL/TP با رفع باگ TP1 ───
+    if breakout_mode:
+        # در حالت Breakout، SL زیر قیمت فعلی با حداقل ۱.۵ ATR
+        sl = cur - a * 1.5
+        if near_sup and near_sup < cur and (cur - near_sup) > a * 0.5:
+            sl = max(sl, near_sup - a * 0.3)
+        # TP بر اساس اندازه حرکت بعد از شکست
+        measured_move = (near_res - swing_low) if (swing_low and near_res) else a * 2.0
+        tp1 = near_res + measured_move * 0.5
+        tp2 = near_res + measured_move * 1.0
+        tp3 = near_res + measured_move * 1.5
+    else:
+        sl = cur - a * 1.8
+        if near_sup and near_sup < cur and (cur - near_sup) > a * 0.5:
+            sl = max(sl, near_sup - a * 0.3)
+        # 🆕 TP1 باید همیشه حداقل 1.2 ATR بالاتر از قیمت باشد
+        tp1_base = cur + a * 1.5
+        if near_res and near_res > cur:
+            res_room_atr = (near_res - cur) / a
+            if res_room_atr >= 1.2:
+                tp1 = min(tp1_base, near_res - a * 0.2)
+            else:
+                # مقاومت خیلی نزدیک است ولی Breakout نبود (ATR بالا)
+                tp1 = max(tp1_base, cur + a * 1.2)
+        else:
+            tp1 = tp1_base
+        tp2 = cur + a * 3.0
+        tp3 = cur + a * 5.0
+
+    # 🆕 تضمین نهایی: TP1 هرگز نباید کمتر از cur + 0.8 ATR باشد
+    if tp1 < cur + a * 0.8:
+        tp1 = cur + a * 1.2
+
+    # ─── R:R و توصیه ───
+    risk_dist = abs(cur - sl)
+    reward_dist = abs(tp1 - cur)
+    rr_raw = (reward_dist / risk_dist) if risk_dist > 0 else 0
+    rr_net = ((reward_dist - cur * 0.007) / risk_dist) if risk_dist > 0 else 0
+
+    if breakout_mode:
+        rec, rec_label, rec_color = "BREAKOUT_WATCH", "🎯 آماده شکست — منتظر تایید بمانید", "#06B6D4"
+    elif rr_net < 1.0 and score > 0:
+        rec, rec_label, rec_color = "HOLD", "⏸ R:R ضعیف — ورود توصیه نمی‌شود", "#F59E0B"
+    elif score >= 50:
         rec, rec_label, rec_color = "STRONG_BUY", "🚀 خرید قوی — فرصت مناسب", "#10B981"
-    elif score >= 20:
+    elif score >= 30:
         rec, rec_label, rec_color = "BUY", "✅ خرید/افزودن", "#34D399"
     elif score >= -20:
         rec, rec_label, rec_color = "HOLD", "⏸ نگهداری و انتظار", "#F59E0B"
@@ -512,22 +550,12 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
 
     confidence = min(100, abs(score))
 
-    # ═══════ SL / TP ═══════
-    sl = cur - a * 1.8
-    if near_sup and near_sup < cur and (cur - near_sup) > a * 0.5:
-        sl = max(sl, near_sup - a * 0.3)
-    tp1 = cur + a * 1.5
-    tp2 = cur + a * 3.0
-    tp3 = cur + a * 5.0
-    if near_res and near_res > cur:
-        tp1 = min(tp1, near_res * 0.99)
-
-    # ═══════ سیاق پوزیشن ═══════
+    # ─── P&L موقعیت ───
     pnl_pct = None
     if entry_price and entry_price > 0:
         pnl_pct = round((cur - entry_price)/entry_price*100, 2)
 
-    # توصیه بر اساس پوزیشن
+    # ─── توصیه عملی ───
     if entry_price and entry_price > 0:
         if pnl_pct >= 15 and rsi_v > 70:
             action = "TAKE_PARTIAL_PROFIT"
@@ -550,7 +578,15 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
             action_label = "⏸ نگه دارید و منتظر باشید"
             action_color = "#F59E0B"
     else:
-        if score >= 40:
+        if breakout_mode:
+            action = "WAIT_BREAKOUT"
+            action_label = f"⏸ منتظر کلوز بالای ${round(near_res, 6)} با حجم ۲x بمانید"
+            action_color = "#06B6D4"
+        elif rr_net < 1.0 and score > 0:
+            action = "WAIT_RR"
+            action_label = "⏸ R:R ضعیف — منتظر پولبک بهتر بمانید"
+            action_color = "#F59E0B"
+        elif score >= 30:
             action = "CONSIDER_BUY"
             action_label = "🟢 ورود/خرید قابل بررسی است"
             action_color = "#10B981"
@@ -563,70 +599,69 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
             action_label = "⏸ منتظر سیگنال بهتر بمانید"
             action_color = "#F59E0B"
 
-    # ═══════ خلاصه متنی ═══════
+    # ─── سناریوی ورود روی ری‌تست ───
+    retest_plan = None
+    if breakout_mode and near_res:
+        retest_plan = {
+            "trigger": f"کلوز بالای ${round(near_res, 6)} با حجم > 2x",
+            "entry_zone": f"${round(near_res, 6)} - ${round(near_res + a*0.3, 6)}",
+            "sl_after_breakout": round(near_res - a * 0.5, 8),
+            "tp_after_breakout": round(near_res + a * 3.0, 8),
+            "note": "پس از شکست، منتظر پولبک به مقاومت قبلی و تایید کندل برگشتی بمانید"
+        }
+
+    # ─── راهنمای تریلینگ ───
+    trailing_guide = None
+    if entry_price and pnl_pct is not None and pnl_pct > 3:
+        trailing_sl = cur - a * 2.0
+        if trailing_sl > entry_price:
+            trailing_guide = {
+                "current_sl": round(sl, 8),
+                "suggested_trailing": round(trailing_sl, 8),
+                "breakeven": round(entry_price, 8),
+                "note": f"با حرکت قیمت، SL را به {round(trailing_sl, 6)} بکشید (۲ ATR پایین‌تر)"
+            }
+
+    # ─── خلاصه ───
     trend_desc = "صعودی" if score > 20 else "نزولی" if score < -20 else "خنثی"
     summary = (
         f"دارایی در روند {trend_desc} است (امتیاز {score:+.0f}). "
-        f"RSI {rsi_v:.1f}، ADX {adx_v:.1f}، ATR {a/cur*100:.1f}%. "
+        f"RSI {rsi_v:.1f}، ADX {adx_v:.1f}، ATR {atr_pct:.1f}%. "
         f"{'فشار خرید غالب است.' if bull > bear else 'فشار فروش غالب است.' if bear > bull else 'تعادل بین خریدار و فروشنده.'}"
     )
+    if breakout_mode:
+        summary = f"🎯 در آستانه شکست مقاومت {round(near_res, 6)} — منتظر تایید حجم بمانید. " + summary
 
-    # ═══════ داده نمودار ═══════
     chart_n = min(120, len(c))
     return {
-        "symbol": symbol,
-        "timeframe": tf_key,
-        "current_price": cur,
-        "entry_price": entry_price,
-        "pnl_percent": pnl_pct,
-        "score": score,
-        "confidence": confidence,
-        "recommendation": rec,
-        "recommendation_label": rec_label,
-        "recommendation_color": rec_color,
-        "position_action": action,
-        "position_action_label": action_label,
-        "position_action_color": action_color,
-        "summary": summary,
-        "reasons": reasons,
-        "patterns": patterns,
+        "symbol": symbol, "timeframe": tf_key, "current_price": cur,
+        "entry_price": entry_price, "pnl_percent": pnl_pct,
+        "score": score, "confidence": confidence,
+        "recommendation": rec, "recommendation_label": rec_label, "recommendation_color": rec_color,
+        "position_action": action, "position_action_label": action_label, "position_action_color": action_color,
+        "summary": summary, "reasons": reasons, "patterns": patterns,
+        "breakout_mode": breakout_mode,
+        "breakout_resistance": round(near_res, 8) if near_res else None,
+        "retest_plan": retest_plan,
+        "trailing_guide": trailing_guide,
         "indicators": {
-            "ema9": round(e9, 8) if e9 else None,
-            "ema21": round(e21, 8) if e21 else None,
-            "ema50": round(e50, 8) if e50 else None,
-            "ema200": round(e200, 8) if e200 else None,
-            "rsi": round(rsi_v, 1),
-            "macd": round(ml, 8) if ml else None,
-            "macd_signal": round(ms, 8) if ms else None,
-            "macd_hist": round(mh, 8) if mh else None,
-            "adx": round(adx_v, 1),
-            "atr": round(a, 8),
-            "atr_pct": round(a/cur*100, 2),
-            "bb_lower": round(bbl, 8) if bbl else None,
-            "bb_middle": round(bbm, 8) if bbm else None,
+            "ema9": round(e9, 8) if e9 else None, "ema21": round(e21, 8) if e21 else None,
+            "ema50": round(e50, 8) if e50 else None, "ema200": round(e200, 8) if e200 else None,
+            "rsi": round(rsi_v, 1), "macd": round(ml, 8) if ml else None,
+            "macd_signal": round(ms, 8) if ms else None, "macd_hist": round(mh, 8) if mh else None,
+            "adx": round(adx_v, 1), "atr": round(a, 8), "atr_pct": round(atr_pct, 2),
+            "bb_lower": round(bbl, 8) if bbl else None, "bb_middle": round(bbm, 8) if bbm else None,
             "bb_upper": round(bbu, 8) if bbu else None,
-            "stoch_k": round(k, 1) if k else None,
-            "stoch_d": round(d, 1) if d else None,
-            "supertrend": st,
-            "volume_ratio": round(vr, 2),
-            "obv_trend": obv_t,
+            "stoch_k": round(k, 1) if k else None, "stoch_d": round(d, 1) if d else None,
+            "supertrend": st, "volume_ratio": round(vr, 2), "obv_trend": obv_t,
         },
         "levels": {
-            "sl": round(sl, 8),
-            "tp1": round(tp1, 8),
-            "tp2": round(tp2, 8),
-            "tp3": round(tp3, 8),
-            "support_levels": sup_clusters,
-            "resistance_levels": res_clusters,
-            "fibonacci": fibs,
-            "swing_high": round(swing_high, 8) if swing_high else None,
+            "sl": round(sl, 8), "tp1": round(tp1, 8), "tp2": round(tp2, 8), "tp3": round(tp3, 8),
+            "risk_reward_raw": round(rr_raw, 2), "risk_reward_net": round(rr_net, 2),
+            "support_levels": sup_clusters, "resistance_levels": res_clusters,
+            "fibonacci": fibs, "swing_high": round(swing_high, 8) if swing_high else None,
             "swing_low": round(swing_low, 8) if swing_low else None,
         },
-        "chart": {
-            "times": o["t"][-chart_n:],
-            "opens": o["o"][-chart_n:],
-            "highs": o["h"][-chart_n:],
-            "lows": o["l"][-chart_n:],
-            "closes": o["c"][-chart_n:],
-        }
+        "chart": {"times": o["t"][-chart_n:], "opens": o["o"][-chart_n:],
+                  "highs": o["h"][-chart_n:], "lows": o["l"][-chart_n:], "closes": o["c"][-chart_n:]}
     }
