@@ -584,12 +584,31 @@ def calculate_rsi(closes, period=14):
 def calculate_supertrend(high, low, close, period=10, mult=3):
     if len(close) < period + 1:
         return None
-    tr = [max(high[i]-low[i], abs(high[i]-close[i-1]), abs(low[i]-close[i-1])) for i in range(1, len(close))]
-    if len(tr) < period:
-        return None
-    atr = sum(tr[-period:]) / period
-    hl2 = (high[-1] + low[-1]) / 2
-    return 1 if close[-1] > (hl2 - mult * atr) else -1
+    n = len(close)
+    tr = [0.0] * n
+    for i in range(1, n):
+        tr[i] = max(high[i]-low[i], abs(high[i]-close[i-1]), abs(low[i]-close[i-1]))
+    tr_sum = sum(tr[1:period+1])
+    atr_val = tr_sum / period
+    hl2 = (high[period] + low[period]) / 2.0
+    final_upper = hl2 + mult * atr_val
+    final_lower = hl2 - mult * atr_val
+    trend = 1 if close[period] >= hl2 else -1
+    for i in range(period + 1, n):
+        tr_sum += tr[i] - tr[i - period]
+        atr_val = tr_sum / period
+        hl2 = (high[i] + low[i]) / 2.0
+        basic_upper = hl2 + mult * atr_val
+        basic_lower = hl2 - mult * atr_val
+        if basic_upper < final_upper or close[i-1] > final_upper:
+            final_upper = basic_upper
+        if basic_lower > final_lower or close[i-1] < final_lower:
+            final_lower = basic_lower
+        if trend == 1:
+            trend = 1 if close[i] >= final_lower else -1
+        else:
+            trend = -1 if close[i] <= final_upper else 1
+    return trend
 
 
 # ================= Structure, S/R, Patterns =================
