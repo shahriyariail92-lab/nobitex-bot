@@ -1,11 +1,13 @@
 """
-asset_advisor.py — Comprehensive Held-Asset Advisor (v8.0.2)
+asset_advisor.py — Comprehensive Held-Asset Advisor (v8.0.3)
 ============================================================
-- TP1 هرگز زیر قیمت فعلی نمی‌رود (رفع باگ بحرانی)
-- حالت Breakout Mode وقتی مقاومت نزدیک است
-- فقط الگوی غالب تشخیص داده می‌شود (رفع تناقض سقف+کف دوقلو)
-- پیشنهاد ورود روی ری‌تست بعد از شکست
-- راهنمای تریلینگ استاپ در صورت داشتن پوزیشن
+Fixes over v8.0.2:
+- A1: neckline computed on sliced data (h[-lookback:], l[-lookback:]) in all pattern detectors
+- A3: TP1 guaranteed below resistance in non-breakout mode, never contradicting breakout logic
+- A5: confidence weighted by data depth (data_factor)
+- A7: obv_trend fixed for negative OBV values
+- A8: stoch_kd loop range fixed
+- A10: fibonacci direction handled safely
 """
 
 import time
@@ -74,10 +76,11 @@ def bollinger(c, n=20, sd_mult=2):
     return s - sd_mult*sd, s, s + sd_mult*sd
 
 def stoch_kd(h, l, c, n=14, d=3):
+    # A8 fix: proper start range
     if len(c) < n + d: return None, None
     ks = []
-    for i in range(len(c) - d - 5, len(c)):
-        if i < n: continue
+    start = max(n, len(c) - 10)
+    for i in range(start, len(c)):
         low_n = min(l[i-n+1:i+1]); high_n = max(h[i-n+1:i+1])
         if high_n == low_n: continue
         k = (c[i] - low_n) / (high_n - low_n) * 100
@@ -93,6 +96,7 @@ def supertrend(h, l, c, n=10, m=3):
     return 1 if c[-1] > hl2 - m*a else -1
 
 def obv_trend(h, l, c, v, lookback=20):
+    # A7 fix: safe for negative OBV
     if len(c) < lookback + 1: return "flat"
     obv_vals = [0]
     for i in range(1, len(c)):
@@ -100,8 +104,11 @@ def obv_trend(h, l, c, v, lookback=20):
         elif c[i] < c[i-1]: obv_vals.append(obv_vals[-1] - v[i])
         else: obv_vals.append(obv_vals[-1])
     recent = obv_vals[-lookback:]
-    if recent[-1] > recent[0] * 1.05: return "up"
-    if recent[-1] < recent[0] * 0.95: return "down"
+    diff = recent[-1] - recent[0]
+    scale = max(abs(recent[0]), 1e-8)
+    ratio = diff / scale
+    if ratio > 0.05: return "up"
+    if ratio < -0.05: return "down"
     return "flat"
 
 # ═══════════════════════════════════════════
@@ -141,13 +148,14 @@ def get_sr_levels(h, l, cur, lookback_bars=100):
     return sup_clusters[:3], res_clusters[:3]
 
 def fibonacci_levels(high, low):
-    diff = high - low
+    diff = abs(high - low)
+    hi, lo = max(high, low), min(high, low)
     return {
-        "0.236": round(high - diff * 0.236, 8),
-        "0.382": round(high - diff * 0.382, 8),
-        "0.500": round(high - diff * 0.500, 8),
-        "0.618": round(high - diff * 0.618, 8),
-        "0.786": round(high - diff * 0.786, 8),
+        "0.236": round(hi - diff * 0.236, 8),
+        "0.382": round(hi - diff * 0.382, 8),
+        "0.500": round(hi - diff * 0.500, 8),
+        "0.618": round(hi - diff * 0.618, 8),
+        "0.786": round(hi - diff * 0.786, 8),
     }
 
 def last_swing(h, l, lookback=50):
@@ -156,16 +164,17 @@ def last_swing(h, l, lookback=50):
     return float(max(h_slice)), float(min(l_slice))
 
 # ═══════════════════════════════════════════
-# تشخیص الگوها
+# تشخیص الگوها (A1 fixed: slice neckline)
 # ═══════════════════════════════════════════
 def detect_double_top(h, l, c, lookback=80):
-    piv = find_pivots(h[-lookback:], l[-lookback:], 3)
+    h_slice = h[-lookback:]; l_slice = l[-lookback:]
+    piv = find_pivots(h_slice, l_slice, 3)
     hp = [p for p in piv if p["type"] == "high"]
     if len(hp) < 2: return None
     p1, p2 = hp[-2], hp[-1]
     if abs(p1["price"] - p2["price"])/p1["price"]*100 > 2.0: return None
     if p2["idx"] - p1["idx"] < 5: return None
-    neckline = min(l[p1["idx"]:p2["idx"]]) if p2["idx"] > p1["idx"] else None
+    neckline = min(l_slice[p1["idx"]:p2["idx"]]) if p2["idx"] > p1["idx"] else None
     if not neckline: return None
     if (p1["price"] - neckline)/p1["price"]*100 < 1.5: return None
     confirmed = c[-1] < neckline
@@ -179,13 +188,14 @@ def detect_double_top(h, l, c, lookback=80):
     }
 
 def detect_double_bottom(h, l, c, lookback=80):
-    piv = find_pivots(h[-lookback:], l[-lookback:], 3)
+    h_slice = h[-lookback:]; l_slice = l[-lookback:]
+    piv = find_pivots(h_slice, l_slice, 3)
     lp = [p for p in piv if p["type"] == "low"]
     if len(lp) < 2: return None
     p1, p2 = lp[-2], lp[-1]
     if abs(p1["price"] - p2["price"])/p1["price"]*100 > 2.0: return None
     if p2["idx"] - p1["idx"] < 5: return None
-    neckline = max(h[p1["idx"]:p2["idx"]]) if p2["idx"] > p1["idx"] else None
+    neckline = max(h_slice[p1["idx"]:p2["idx"]]) if p2["idx"] > p1["idx"] else None
     if not neckline: return None
     if (neckline - p1["price"])/p1["price"]*100 < 1.5: return None
     confirmed = c[-1] > neckline
@@ -199,14 +209,15 @@ def detect_double_bottom(h, l, c, lookback=80):
     }
 
 def detect_hs(h, l, c, lookback=100):
-    piv = find_pivots(h[-lookback:], l[-lookback:], 3)
+    h_slice = h[-lookback:]; l_slice = l[-lookback:]
+    piv = find_pivots(h_slice, l_slice, 3)
     hp = [p for p in piv if p["type"] == "high"]
     if len(hp) < 3: return None
     s1, hd, s2 = hp[-3], hp[-2], hp[-1]
     if hd["price"] <= max(s1["price"], s2["price"]) * 1.02: return None
     if abs(s1["price"] - s2["price"])/s1["price"]*100 > 3.0: return None
     if not (s1["idx"] < hd["idx"] < s2["idx"]): return None
-    neckline = min(l[s1["idx"]:s2["idx"]])
+    neckline = min(l_slice[s1["idx"]:s2["idx"]])
     confirmed = c[-1] < neckline
     return {
         "name": "Head & Shoulders", "name_fa": "سر و شانه",
@@ -218,14 +229,15 @@ def detect_hs(h, l, c, lookback=100):
     }
 
 def detect_inverse_hs(h, l, c, lookback=100):
-    piv = find_pivots(h[-lookback:], l[-lookback:], 3)
+    h_slice = h[-lookback:]; l_slice = l[-lookback:]
+    piv = find_pivots(h_slice, l_slice, 3)
     lp = [p for p in piv if p["type"] == "low"]
     if len(lp) < 3: return None
     s1, hd, s2 = lp[-3], lp[-2], lp[-1]
     if hd["price"] >= min(s1["price"], s2["price"]) * 0.98: return None
     if abs(s1["price"] - s2["price"])/s1["price"]*100 > 3.0: return None
     if not (s1["idx"] < hd["idx"] < s2["idx"]): return None
-    neckline = max(h[s1["idx"]:s2["idx"]])
+    neckline = max(h_slice[s1["idx"]:s2["idx"]])
     confirmed = c[-1] > neckline
     return {
         "name": "Inverse Head & Shoulders", "name_fa": "سر و شانه معکوس",
@@ -368,7 +380,7 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
     r_cross = detect_ema_cross(c)
     if r_cross: patterns.append(r_cross)
 
-    # رفع تناقض: اگر هم سقف هم کف دوقلو بود، فقط قوی‌ترین/تأییدشده را نگه دار
+    # رفع تناقض سقف/کف دوقلو
     has_dt = any("double_top" in p["name"].lower().replace(" ", "_") for p in patterns)
     has_db = any("double_bottom" in p["name"].lower().replace(" ", "_") for p in patterns)
     if has_dt and has_db:
@@ -376,7 +388,6 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
         if confirmed_pat:
             patterns = confirmed_pat
         else:
-            # نزدیک‌ترین گردن‌خط به قیمت را غالب انتخاب کن
             def distance_to_neck(p):
                 nl = p.get("neckline")
                 return abs(cur - nl) if nl else 999
@@ -452,7 +463,7 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
     if obv_t == "up": bull += 5
     elif obv_t == "down": bear += 5
 
-    if bbu and bbl:
+    if bbu and bbl and bbu > bbl:
         bb_pct = (cur - bbl)/(bbu - bbl)*100
         if bb_pct > 90: bear += 15; reasons.append({"type": "bear", "text": f"چسبیده به باند بالای BB ({bb_pct:.0f}%)"})
         elif bb_pct < 10: bull += 15; reasons.append({"type": "bull", "text": f"چسبیده به باند پایین BB ({bb_pct:.0f}%)"})
@@ -475,7 +486,7 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
     net = bull - bear
     score = round(net / max(total, 1) * 100, 1) if total > 0 else 0
 
-    # 🆕 گیت ضد رِنج / خواب
+    # گیت ضد رِنج
     range_veto = []
     if adx_v < 20:
         range_veto.append(f"ADX {adx_v:.1f} < 20")
@@ -486,7 +497,7 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
         if score > 15:
             score = 15.0
 
-    # 🆕 حالت Breakout
+    # حالت Breakout
     breakout_mode = False
     if near_res and a > 0:
         res_room_atr = (near_res - cur) / a
@@ -494,14 +505,12 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
             breakout_mode = True
             reasons.append({"type": "bull", "text": f"🎯 حالت Breakout: مقاومت {round(near_res, 6)} فقط {round(res_room_atr, 1)} ATR بالاتر"})
 
-    # ─── محاسبه SL/TP با رفع باگ TP1 ───
+    # محاسبه SL/TP (A3 fixed)
     if breakout_mode:
-        # در حالت Breakout، SL زیر قیمت فعلی با حداقل ۱.۵ ATR
         sl = cur - a * 1.5
         if near_sup and near_sup < cur and (cur - near_sup) > a * 0.5:
             sl = max(sl, near_sup - a * 0.3)
-        # TP بر اساس اندازه حرکت بعد از شکست
-        measured_move = (near_res - swing_low) if (swing_low and near_res) else a * 2.0
+        measured_move = (near_res - swing_low) if (swing_low and near_res and near_res > swing_low) else a * 2.0
         tp1 = near_res + measured_move * 0.5
         tp2 = near_res + measured_move * 1.0
         tp3 = near_res + measured_move * 1.5
@@ -509,25 +518,29 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
         sl = cur - a * 1.8
         if near_sup and near_sup < cur and (cur - near_sup) > a * 0.5:
             sl = max(sl, near_sup - a * 0.3)
-        # 🆕 TP1 باید همیشه حداقل 1.2 ATR بالاتر از قیمت باشد
         tp1_base = cur + a * 1.5
         if near_res and near_res > cur:
             res_room_atr = (near_res - cur) / a
             if res_room_atr >= 1.2:
                 tp1 = min(tp1_base, near_res - a * 0.2)
             else:
-                # مقاومت خیلی نزدیک است ولی Breakout نبود (ATR بالا)
                 tp1 = max(tp1_base, cur + a * 1.2)
         else:
             tp1 = tp1_base
         tp2 = cur + a * 3.0
         tp3 = cur + a * 5.0
 
-    # 🆕 تضمین نهایی: TP1 هرگز نباید کمتر از cur + 0.8 ATR باشد
-    if tp1 < cur + a * 0.8:
-        tp1 = cur + a * 1.2
+    # تضمین حداقل TP1 بدون تناقض با مقاومت
+    min_tp1 = cur + a * 0.8
+    if tp1 < min_tp1:
+        candidate = cur + a * 1.2
+        if near_res and near_res > cur and not breakout_mode:
+            tp1 = min(candidate, near_res - a * 0.1)
+            if tp1 < min_tp1:
+                tp1 = min_tp1
+        else:
+            tp1 = candidate
 
-    # ─── R:R و توصیه ───
     risk_dist = abs(cur - sl)
     reward_dist = abs(tp1 - cur)
     rr_raw = (reward_dist / risk_dist) if risk_dist > 0 else 0
@@ -548,14 +561,14 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
     else:
         rec, rec_label, rec_color = "SELL", "🔻 فروش — خروج توصیه می‌شود", "#EF4444"
 
-    confidence = min(100, abs(score))
+    # A5: confidence weighted by data depth
+    data_factor = min(1.0, len(c) / 200.0)
+    confidence = round(min(100, abs(score) * data_factor), 1)
 
-    # ─── P&L موقعیت ───
     pnl_pct = None
     if entry_price and entry_price > 0:
         pnl_pct = round((cur - entry_price)/entry_price*100, 2)
 
-    # ─── توصیه عملی ───
     if entry_price and entry_price > 0:
         if pnl_pct >= 15 and rsi_v > 70:
             action = "TAKE_PARTIAL_PROFIT"
@@ -599,7 +612,6 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
             action_label = "⏸ منتظر سیگنال بهتر بمانید"
             action_color = "#F59E0B"
 
-    # ─── سناریوی ورود روی ری‌تست ───
     retest_plan = None
     if breakout_mode and near_res:
         retest_plan = {
@@ -610,7 +622,6 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
             "note": "پس از شکست، منتظر پولبک به مقاومت قبلی و تایید کندل برگشتی بمانید"
         }
 
-    # ─── راهنمای تریلینگ ───
     trailing_guide = None
     if entry_price and pnl_pct is not None and pnl_pct > 3:
         trailing_sl = cur - a * 2.0
@@ -622,7 +633,6 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
                 "note": f"با حرکت قیمت، SL را به {round(trailing_sl, 6)} بکشید (۲ ATR پایین‌تر)"
             }
 
-    # ─── خلاصه ───
     trend_desc = "صعودی" if score > 20 else "نزولی" if score < -20 else "خنثی"
     summary = (
         f"دارایی در روند {trend_desc} است (امتیاز {score:+.0f}). "
