@@ -90,10 +90,32 @@ def stoch_kd(h, l, c, n=14, d=3):
     return ks[-1], d_val
 
 def supertrend(h, l, c, n=10, m=3):
-    if len(c) < n+1: return None
-    tr = [max(h[i]-l[i], abs(h[i]-c[i-1]), abs(l[i]-c[i-1])) for i in range(1, len(c))]
-    a = sum(tr[-n:])/n; hl2 = (h[-1]+l[-1])/2
-    return 1 if c[-1] > hl2 - m*a else -1
+    length = len(c)
+    if length < n + 1: return None
+    tr = [0.0] * length
+    for i in range(1, length):
+        tr[i] = max(h[i]-l[i], abs(h[i]-c[i-1]), abs(l[i]-c[i-1]))
+    tr_sum = sum(tr[1:n+1])
+    atr_val = tr_sum / n
+    hl2 = (h[n] + l[n]) / 2.0
+    final_upper = hl2 + m * atr_val
+    final_lower = hl2 - m * atr_val
+    trend = 1 if c[n] >= hl2 else -1
+    for i in range(n + 1, length):
+        tr_sum += tr[i] - tr[i - n]
+        atr_val = tr_sum / n
+        hl2 = (h[i] + l[i]) / 2.0
+        basic_upper = hl2 + m * atr_val
+        basic_lower = hl2 - m * atr_val
+        if basic_upper < final_upper or c[i-1] > final_upper:
+            final_upper = basic_upper
+        if basic_lower > final_lower or c[i-1] < final_lower:
+            final_lower = basic_lower
+        if trend == 1:
+            trend = 1 if c[i] >= final_lower else -1
+        else:
+            trend = -1 if c[i] <= final_upper else 1
+    return trend
 
 def obv_trend(h, l, c, v, lookback=20):
     # A7 fix: safe for negative OBV
