@@ -252,7 +252,7 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
     trades = []
     pos = None
     rs_lookback = RS_LOOKBACK_DAYS * 24
-
+    st_series = supertrend_series(h, l, c, 10, 3)
     for i in range(60, n):
         ci, hi, li, oi, vi = c[:i + 1], h[:i + 1], l[:i + 1], o[:i + 1], v[:i + 1]
         cur = ci[-1]
