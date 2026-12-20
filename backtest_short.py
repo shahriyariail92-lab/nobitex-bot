@@ -286,12 +286,12 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
                 stats["3_adx"] += 1
                 continue
 
-           # 5. EMA9 < EMA21 and Supertrend = -1
-           e9, e21 = ema(ci, 9), ema(ci, 21)
-           st = st_series[i]
-           if not (e9 and e21 and st) or not (e9 < e21 and st == -1):
-                  stats["4_signal"] += 1
-                  continue
+            # 5. EMA9 < EMA21 and Supertrend = -1
+            e9, e21 = ema(ci, 9), ema(ci, 21)
+            st = st_series[i]
+            if not (e9 and e21 and st) or not (e9 < e21 and st == -1):
+                stats["4_signal"] += 1
+                continue
 
             # 6. Pullback
             if not (e9 * 0.97 <= cur <= e21):
