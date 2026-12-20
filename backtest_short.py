@@ -1,11 +1,11 @@
 """
-Backtest SHORT v7.3.0 — Mirror strategy for down regime
+Backtest SHORT v7.3.1 — Mirror strategy for down regime
 =========================================================
-Fixes over v7.2.2:
-- BS1: sr_support uses lookback slice (avoids O(n²) and wrong levels)
-- BS2: BTC return aligned by timestamp (not array index)
+- Fixed supertrend (proper band-based implementation)
+- Fixed indentation issues
+- BS1: sr_support uses lookback slice
+- BS2: BTC return aligned by timestamp
 - BS5: clean fee accounting (entry fee + exit fee portion + exit fee remaining)
-- Guards for insufficient data and division by zero
 """
 
 import time, json, requests
@@ -54,7 +54,6 @@ def fetch(sym, res=60, days=240):
             time.sleep(0.2)
         except Exception:
             break
-    # dedupe + sort
     seen = set()
     keep = []
     for i, t in enumerate(d["t"]):
@@ -106,7 +105,7 @@ def adx(h, l, c, n=14):
 
 
 def supertrend_series(h, l, c, n=10, m=3):
-    """Supertrend proper implementation (returns list of +1/-1, index-aligned with c)."""
+    """Proper Supertrend series: returns list of +1/-1 aligned with c."""
     length = len(c)
     res = [None] * length
     if length < n + 1:
@@ -150,7 +149,6 @@ def pivots(h, l, lb=3):
 
 
 def sr_support(h, l, cur, lookback=100):
-    """BS1 fix: compute pivots only on last lookback bars."""
     h_slice = h[-lookback:]
     l_slice = l[-lookback:]
     p = pivots(h_slice, l_slice)
@@ -226,7 +224,6 @@ def period_return(data, end_idx, lookback_bars):
 
 
 def btc_period_return_by_ts(btc_data, ts_end, lookback_bars, bar_seconds=3600):
-    """BS2 fix: align BTC return by timestamp, not array index."""
     ts_list = btc_data["t"]
     closes = btc_data["c"]
     if not ts_list:
@@ -253,6 +250,7 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
     pos = None
     rs_lookback = RS_LOOKBACK_DAYS * 24
     st_series = supertrend_series(h, l, c, 10, 3)
+
     for i in range(60, n):
         ci, hi, li, oi, vi = c[:i + 1], h[:i + 1], l[:i + 1], o[:i + 1], v[:i + 1]
         cur = ci[-1]
@@ -260,12 +258,10 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
         if pos is None:
             stats["total"] += 1
 
-            # 1. Regime: ONLY down
             if get_reg(lk, ts[i]) != "down":
                 stats["1_regime"] += 1
                 continue
 
-            # 2. RS mirror by timestamp
             sym_ret = period_return(d, i, rs_lookback)
             btc_ret = btc_period_return_by_ts(btc_data, ts[i], rs_lookback, bar_seconds=3600)
             if sym_ret is None or btc_ret is None:
@@ -275,63 +271,52 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
                 stats["2_rs"] += 1
                 continue
 
-            # 3. Price < EMA200*1.02
             e200 = ema(ci, 200)
             if not e200 or cur > e200 * 1.02:
                 stats["2b_ema200"] += 1
                 continue
 
-            # 4. ADX > 20
             if adx(hi, li, ci) < 20:
                 stats["3_adx"] += 1
                 continue
 
-            # 5. EMA9 < EMA21 and Supertrend = -1
             e9, e21 = ema(ci, 9), ema(ci, 21)
             st = st_series[i]
             if not (e9 and e21 and st) or not (e9 < e21 and st == -1):
                 stats["4_signal"] += 1
                 continue
 
-            # 6. Pullback
             if not (e9 * 0.97 <= cur <= e21):
                 stats["5_pullback"] += 1
                 continue
 
-            # 7. ATR range
             a = atr(hi, li, ci)
             if not a or not (MIN_ATR <= a / cur * 100 <= MAX_ATR):
                 stats["6_atr"] += 1
                 continue
 
-            # 8. Volume > 1.2
             if vol_ratio(vi[:-1]) < 1.2:
                 stats["7_volume"] += 1
                 continue
 
-            # 9. Candle
             last_bear = ci[-2] < oi[-2]
             pat = pattern(oi[:-1], hi[:-1], li[:-1], ci[:-1])
             if not (last_bear or pat in ("bear_eng", "shooting")):
                 stats["8_candle"] += 1
                 continue
 
-            # 10. SL/TP
             sl = cur + a * 1.5
             tp = cur - (sl - cur) * 1.5
 
-            # 11. Support room
             sup = sr_support(hi, li, cur, lookback=100)
             if sup and (cur - sup) < 1.2 * a:
                 stats["9_room"] += 1
                 continue
 
-            # 12. R:R
             if rr_net(cur, sl, tp) < MIN_RR:
                 stats["10_rr"] += 1
                 continue
 
-            # 13. Sizing
             sld = sl - cur
             if sld <= 0:
                 stats["11_sl"] += 1
@@ -344,7 +329,6 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
                 continue
 
             stats["PASSED"] += 1
-            # BS5: explicit entry fee
             entry_fee = sz * cur * FEE / 100
             pos = {
                 "en": cur, "sl": sl, "sl0": sl, "tp": tp,
@@ -359,7 +343,6 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
         if cur < p["lowest"]:
             p["lowest"] = cur
 
-        # TP1 hit
         if not p["part"] and cur <= p["tp"]:
             portion = p["sz0"] * 0.3
             exit_fee_part = portion * p["tp"] * FEE / 100
@@ -369,7 +352,6 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
             p["part"] = True
             p["sl"] = min(p["sl"], p["en"] - 0.5 * an)
 
-        # Trailing after TP1
         if p["part"]:
             trail_sl = p["lowest"] + an * 2.5
             be_sl = p["en"] - an * 0.5
@@ -377,7 +359,6 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
             if new_sl < p["sl"]:
                 p["sl"] = new_sl
 
-        # SL hit
         if cur >= p["sl"]:
             rem = p["sz"]
             exit_fee_rem = rem * cur * FEE / 100
@@ -393,7 +374,6 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
             pos = None
             continue
 
-        # Time Stop
         if not p["part"] and (i - p["idx"]) * RES / 60 >= TIME_STOP_H:
             cur_gain = (p["en"] - cur) / p["en"] * 100
             init_sl_pct = (p["sl0"] - p["en"]) / p["en"] * 100
@@ -412,7 +392,6 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
                 pos = None
                 continue
 
-    # End of data open position
     if pos:
         p = pos
         cur = c[-1]
@@ -433,7 +412,7 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
 
 if __name__ == "__main__":
     print("=" * 60)
-    print(f"🔬 Backtest SHORT v7.3.0 — Mirror | {DAYS}d | {RES}m | ${INIT_BAL}")
+    print(f"🔬 Backtest SHORT v7.3.1 — Mirror | {DAYS}d | {RES}m | ${INIT_BAL}")
     print("=" * 60)
 
     btc_4h = fetch("BTCUSDT", 240, DAYS + 30)
