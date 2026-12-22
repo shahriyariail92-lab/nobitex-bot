@@ -53,7 +53,7 @@ if position is not None:
     # 🔧 محاسبه‌ی ema50_bar به‌صورت无条件 (قبل از هر شرطی)
     d_cur = sym_data[sym]
     ema50_bar = ema(d_cur["c"][max(0, idx-210):idx+1], 50)
-
+            
     if (not closed and not p["partial_hit"] and
             p["setup_type"] == "trend_pullback" and
             ema50_bar is not None and c_bar < ema50_bar * 0.985):
