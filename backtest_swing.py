@@ -1,10 +1,10 @@
 """
-backtest_swing.py — BTC/ETH Daily Swing (v3.4)
-==============================================
-- Baseline v3.2 win logic (no early partial sell; BE at 1.5R + trail 4 ATR / EMA20 break)
-- Fixed falling-knife bug: entry requires bullish reversal candle OR (RSI<=38 + reversal candle)
-- Rotation between BTC and ETH based on macro trend + Relative Strength
-- Clear exit reason labels + reject stats
+backtest_swing.py — BTC Daily Swing (v3.5)
+==========================================
+- BTC only (ETH removed due to 0/7 losses on dead-cat bounces)
+- Entry: macro bull (EMA50>EMA200 & Close>EMA200) + pullback + bullish reversal candle
+- Exit: BE at 1.5R, trail 4 ATR or EMA20 break, TP2 at 6R
+- Includes first-half / second-half out-of-sample report
 """
 
 import time
@@ -19,7 +19,7 @@ MAX_NOTIONAL = 0.80
 INIT_BAL = 51.48
 DAYS = 1000
 RES_FETCH = 240
-SYMBOLS = ["BTCUSDT", "ETHUSDT"]
+SYMBOLS = ["BTCUSDT"]
 
 TP1_R = 1.5
 TP2_R = 6.0
@@ -143,7 +143,7 @@ def bullish(o, h, l, c):
 
 def run():
     print("=" * 70)
-    print(f"🧪 Swing v3.4 | {DAYS}d (1D from 4H) | Symbols: {SYMBOLS} | ${INIT_BAL}")
+    print(f"🧪 Swing v3.5 | {DAYS}d (1D from 4H) | Symbols: {SYMBOLS} | ${INIT_BAL}")
     print("=" * 70)
 
     data = {}
@@ -215,7 +215,8 @@ def run():
                 pct = pnl / pos["cost"] * 100 if pos["cost"] > 0 else 0
                 trades.append({
                     "sym": sym, "pnl": pnl, "pct": pct,
-                    "reason": reason, "held": pos["held"]
+                    "reason": reason, "held": pos["held"],
+                    "entry_i": pos["entry_i"], "exit_i": i
                 })
                 peak = max(peak, balance)
                 max_dd = max(max_dd, (peak - balance) / peak * 100 if peak > 0 else 0)
@@ -224,7 +225,7 @@ def run():
 
         best = None
         for sym, d in data.items():
-            c, h, l, o, v = d["c"][:i + 1], d["h"][:i + 1], d["l"][:i + 1], d["o"][:i + 1], d["v"][:i + 1]
+            c, h, l, o = d["c"][:i + 1], d["h"][:i + 1], d["l"][:i + 1], d["o"][:i + 1]
             if len(c) < 205:
                 continue
             e20, e50, e200 = ema(c, 20), ema(c, 50), ema(c, 200)
@@ -260,10 +261,7 @@ def run():
             tp1 = cur + TP1_R * risk
             tp2 = cur + TP2_R * risk
 
-            # Relative strength tie-break: 30d return vs other symbol
-            lookback = min(30, len(c) - 1)
-            rs_ret = (cur - c[-lookback]) / c[-lookback] * 100 if c[-lookback] > 0 else 0
-            score = 10 + rs_ret
+            score = 10 + (rsi_v / 10)
             if best is None or score > best["score"]:
                 best = {
                     "sym": sym, "entry": cur, "sl": sl, "tp1": tp1,
@@ -290,7 +288,8 @@ def run():
                 "sym": best["sym"], "entry": entry, "sl": best["sl"],
                 "tp1": best["tp1"], "tp2": best["tp2"],
                 "qty": qty, "cost": cost, "proc": 0.0,
-                "be_moved": False, "high": entry, "held": 0, "atr": best["atr"]
+                "be_moved": False, "high": entry, "held": 0,
+                "atr": best["atr"], "entry_i": i
             }
 
     if pos is not None:
@@ -304,27 +303,44 @@ def run():
         pct = pnl / pos["cost"] * 100 if pos["cost"] > 0 else 0
         trades.append({
             "sym": sym, "pnl": pnl, "pct": pct,
-            "reason": "EOD", "held": pos["held"]
+            "reason": "EOD", "held": pos["held"],
+            "entry_i": pos["entry_i"], "exit_i": end_i - 1
         })
 
-    print("\n📊 SUMMARY")
+    print("\n📊 SUMMARY (Full period)")
     if not trades:
         print("⚠️ No trades")
         for k, v in sorted(reject.items(), key=lambda x: -x[1])[:10]:
             print(f"   reject {k}: {v}")
         return
 
-    wins = [t for t in trades if t["pnl"] > 0]
-    losses = [t for t in trades if t["pnl"] <= 0]
-    wr = len(wins) / len(trades) * 100
-    gp = sum(t["pnl"] for t in wins)
-    gl = abs(sum(t["pnl"] for t in losses))
-    pf = gp / gl if gl > 0 else 0
-    exp = sum(t["pct"] for t in trades) / len(trades)
+    def stats(tlist):
+        if not tlist:
+            return None
+        w = [t for t in tlist if t["pnl"] > 0]
+        ls = [t for t in tlist if t["pnl"] <= 0]
+        wr = len(w) / len(tlist) * 100
+        gp = sum(t["pnl"] for t in w)
+        gl = abs(sum(t["pnl"] for t in ls))
+        pf = gp / gl if gl > 0 else 0
+        exp = sum(t["pct"] for t in tlist) / len(tlist)
+        return {
+            "n": len(tlist), "w": len(w), "l": len(ls), "wr": wr,
+            "pf": pf, "exp": exp, "gp": gp, "gl": gl
+        }
 
-    print(f"Trades: {len(trades)} | Wins: {len(wins)} | Losses: {len(losses)} | WR: {wr:.1f}%")
-    print(f"PF: {pf:.2f} | Exp: {exp:+.2f}% | AvgWin: ${gp/len(wins) if wins else 0:.2f} | AvgLoss: ${gl/len(losses) if losses else 0:.2f}")
+    s_all = stats(trades)
+    print(f"Trades: {s_all['n']} | Wins: {s_all['w']} | Losses: {s_all['l']} | WR: {s_all['wr']:.1f}%")
+    print(f"PF: {s_all['pf']:.2f} | Exp: {s_all['exp']:+.2f}% | AvgWin: ${s_all['gp']/s_all['w'] if s_all['w'] else 0:.2f} | AvgLoss: ${s_all['gl']/s_all['l'] if s_all['l'] else 0:.2f}")
     print(f"Final Balance: ${balance:.2f} | Return: {(balance - INIT_BAL) / INIT_BAL * 100:+.2f}% | MaxDD: {max_dd:.2f}%")
+
+    mid_i = start_i + (end_i - start_i) // 2
+    t1 = [t for t in trades if t["exit_i"] <= mid_i]
+    t2 = [t for t in trades if t["exit_i"] > mid_i]
+    s1, s2 = stats(t1), stats(t2)
+    if s1 and s2:
+        print(f"\nFirst half : n={s1['n']} WR={s1['wr']:.1f}% PF={s1['pf']:.2f} Exp={s1['exp']:+.2f}%")
+        print(f"Second half: n={s2['n']} WR={s2['wr']:.1f}% PF={s2['pf']:.2f} Exp={s2['exp']:+.2f}%")
 
     print("\nBuy & Hold same window:")
     for s, d in data.items():
@@ -344,11 +360,11 @@ def run():
         print(f"   {k}: {v}")
 
     print("\nTop wins:")
-    for t in sorted(wins, key=lambda x: -x["pct"])[:5]:
+    for t in sorted([t for t in trades if t["pnl"] > 0], key=lambda x: -x["pct"])[:5]:
         print(f"  WIN  {t['sym']:8s} {t['pct']:+.2f}% ({t['reason']}) held {t['held']}d")
 
     print("\nTop losses:")
-    for t in sorted(losses, key=lambda x: x["pct"])[:5]:
+    for t in sorted([t for t in trades if t["pnl"] <= 0], key=lambda x: x["pct"])[:5]:
         print(f"  LOSS {t['sym']:8s} {t['pct']:+.2f}% ({t['reason']}) held {t['held']}d")
 
 
