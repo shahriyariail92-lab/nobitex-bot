@@ -1,8 +1,8 @@
+cat << 'EOF' > /root/nobitex-bot/backtest_swing.py
 """
-backtest_swing.py — BTC/ETH Daily Swing (v3.0)
+backtest_swing.py — BTC/ETH Daily Swing (v3.1)
 ==============================================
-- Only BTC & ETH, 1D timeframe, wide stops, let winners run
-- Fee 0.35% per side, slippage 0.05%
+Fetch 4H from Nobitex (proven to work) and resample to 1D bars.
 """
 
 import time, json, requests
@@ -10,41 +10,79 @@ from collections import defaultdict
 
 FEE_RATE = 0.0035
 SLIPPAGE = 0.0005
-RISK_PCT = 0.015          # 1.5% risk per trade
+RISK_PCT = 0.015
 MAX_NOTIONAL = 0.80
 INIT_BAL = 51.48
-DAYS = 1200               # ~3.3 years
-RES = 1440                # daily
+DAYS = 1000
+RES_FETCH = 240          # 4H from API
 SYMBOLS = ["BTCUSDT", "ETHUSDT"]
 
-def fetch(sym, res=1440, days=1200):
+def fetch_4h(sym, res=240, days=1000):
     end = int(time.time())
     start_all = end - days * 86400
     d = {"t": [], "o": [], "h": [], "l": [], "c": [], "v": []}
-    cur_end = end; loops = 0
-    while cur_end > start_all and loops < 40:
+    cur_end = end
+    loops = 0
+    while cur_end > start_all and loops < 60:
         cur_start = max(start_all, cur_end - 500 * res * 60)
         url = (f"https://apiv2.nobitex.ir/market/udf/history?"
                f"symbol={sym}&resolution={res}&from={cur_start}&to={cur_end}")
         try:
             r = requests.get(url, timeout=15)
-            if r.status_code != 200: break
+            if r.status_code != 200:
+                break
             j = r.json()
-            if j.get("s") != "ok" or not j.get("t"): break
+            if j.get("s") != "ok" or not j.get("t"):
+                break
             d["t"] = j["t"] + d["t"]
-            d["o"] = j["o"] + d["o"]; d["h"] = j["h"] + d["h"]
-            d["l"] = j["l"] + d["l"]; d["c"] = j["c"] + d["c"]
+            d["o"] = j["o"] + d["o"]
+            d["h"] = j["h"] + d["h"]
+            d["l"] = j["l"] + d["l"]
+            d["c"] = j["c"] + d["c"]
             d["v"] = j["v"] + d["v"]
-            cur_end = j["t"][0] - 1; loops += 1; time.sleep(0.2)
+            cur_end = j["t"][0] - 1
+            loops += 1
+            time.sleep(0.2)
         except Exception:
             break
-    seen = set(); keep = []
+    seen = set()
+    keep = []
     for i, t in enumerate(d["t"]):
-        if t not in seen: seen.add(t); keep.append(i)
-    for k in d: d[k] = [d[k][i] for i in keep]
+        if t not in seen:
+            seen.add(t)
+            keep.append(i)
+    for k in d:
+        d[k] = [d[k][i] for i in keep]
     order = sorted(range(len(d["t"])), key=lambda i: d["t"][i])
-    for k in d: d[k] = [d[k][i] for i in order]
+    for k in d:
+        d[k] = [d[k][i] for i in order]
     return d
+
+def resample_4h_to_1d(d4):
+    days = {}
+    for i in range(len(d4["t"])):
+        day_key = d4["t"][i] // 86400
+        o = d4["o"][i]; h = d4["h"][i]; l = d4["l"][i]; c = d4["c"][i]; v = d4["v"][i]
+        if day_key not in days:
+            days[day_key] = [d4["t"][i], o, h, l, c, v]
+        else:
+            rec = days[day_key]
+            rec[0] = d4["t"][i]
+            rec[2] = max(rec[2], h)
+            rec[3] = min(rec[3], l)
+            rec[4] = c
+            rec[5] += v
+    keys = sorted(days.keys())
+    out = {"t": [], "o": [], "h": [], "l": [], "c": [], "v": []}
+    for k in keys:
+        rec = days[k]
+        out["t"].append(rec[0])
+        out["o"].append(rec[1])
+        out["h"].append(rec[2])
+        out["l"].append(rec[3])
+        out["c"].append(rec[4])
+        out["v"].append(rec[5])
+    return out
 
 def ema(p, n):
     if len(p) < n: return None
@@ -66,7 +104,8 @@ def rsi(c, n=14):
     return 100 - 100/(1+ag/al)
 
 def bullish(o,h,l,c):
-    o1,h1,l1,c1 = o[-1],h[-1],l[-1],c[-1]; o2,c2 = o[-2],c[-2]
+    o1,h1,l1,c1 = o[-1],h[-1],l[-1],c[-1]
+    o2,c2 = o[-2],c[-2]
     body = abs(c1-o1); rng = h1-l1
     if rng <= 0: return False
     lw = min(c1,o1)-l1
@@ -76,60 +115,74 @@ def bullish(o,h,l,c):
 
 def run():
     print("="*70)
-    print(f"🧪 Swing v3.0 | {DAYS}d | 1D | ${INIT_BAL}")
+    print(f"🧪 Swing v3.1 | {DAYS}d (1D resampled from 4H) | ${INIT_BAL}")
     print("="*70)
 
     data = {}
     for s in SYMBOLS:
-        print(f"📥 {s} ...")
-        d = fetch(s, RES, DAYS)
-        print(f"   bars: {len(d['c'])}")
-        if len(d["c"]) > 210: data[s] = d
+        print(f"📥 {s} (4H fetch) ...")
+        d4 = fetch_4h(s, RES_FETCH, DAYS)
+        d1 = resample_4h_to_1d(d4)
+        print(f"   4H bars: {len(d4['c'])} -> 1D bars: {len(d1['c'])}")
+        if len(d1["c"]) > 210:
+            data[s] = d1
+
+    if not data:
+        print("❌ No data loaded")
+        return
 
     balance = INIT_BAL
     pos = None
     trades = []
-    peak = balance; max_dd = 0.0
+    peak = balance
+    max_dd = 0.0
     start_i = 210
-    end_i = min(len(d["t"]) for d in data.values()) if data else 0
+    end_i = min(len(d["t"]) for d in data.values())
 
     for i in range(start_i, end_i):
-        # manage open
         if pos:
-            sym = pos["sym"]; d = data[sym]; cur = d["c"][i]; hi = d["h"][i]; lo = d["l"][i]
+            sym = pos["sym"]
+            d = data[sym]
+            cur = d["c"][i]; hi = d["h"][i]; lo = d["l"][i]
             pos["held"] += 1
             pos["high"] = max(pos["high"], hi)
-            closed = False; reason = ""
-            # SL
+            closed = False
+            reason = ""
             if lo <= pos["sl"]:
                 fill = d["o"][i] if d["o"][i] < pos["sl"] else pos["sl"]
                 fill *= (1-SLIPPAGE)
                 proc = pos["qty"] * fill * (1-FEE_RATE)
-                balance += proc; pos["proc"] += proc; closed=True; reason="SL"
-            # trail after 1R or partial at 2R
+                balance += proc
+                pos["proc"] += proc
+                closed = True
+                reason = "SL"
             if not closed and not pos["tp1_hit"] and hi >= pos["tp1"]:
                 fill = pos["tp1"]*(1-SLIPPAGE)
                 part = pos["qty"]*0.5
                 proc = part*fill*(1-FEE_RATE)
-                balance += proc; pos["proc"] += proc; pos["qty"] -= part; pos["tp1_hit"]=True
-                pos["sl"] = max(pos["sl"], pos["entry"])  # BE
+                balance += proc
+                pos["proc"] += proc
+                pos["qty"] -= part
+                pos["tp1_hit"] = True
+                pos["sl"] = max(pos["sl"], pos["entry"])
             if not closed and pos["tp1_hit"]:
-                # trail 3 ATR
                 pos["sl"] = max(pos["sl"], pos["high"] - 3*pos["atr"])
                 if hi >= pos["tp2"]:
                     fill = pos["tp2"]*(1-SLIPPAGE)
                     proc = pos["qty"]*fill*(1-FEE_RATE)
-                    balance += proc; pos["proc"] += proc; closed=True; reason="TP2"
+                    balance += proc
+                    pos["proc"] += proc
+                    closed = True
+                    reason = "TP2"
             if closed:
                 pnl = pos["proc"] - pos["cost"]
                 pct = pnl/pos["cost"]*100
                 trades.append({"sym":sym,"pnl":pnl,"pct":pct,"reason":reason,"held":pos["held"]})
                 peak = max(peak, balance)
-                max_dd = max(max_dd, (peak-balance)/peak*100 if peak>0 else 0)
+                max_dd = max(max_dd, (peak-balance)/peak*100 if peak > 0 else 0)
                 pos = None
             continue
 
-        # scan entries
         best = None
         for sym, d in data.items():
             c = d["c"][:i+1]; h = d["h"][:i+1]; l = d["l"][:i+1]; o = d["o"][:i+1]
@@ -137,16 +190,15 @@ def run():
             e50 = ema(c, 50); e200 = ema(c, 200); e20 = ema(c, 20)
             if not (e50 and e200 and e20): continue
             cur = c[-1]
-            # macro bull filter
             if not (e50 > e200 and cur > e200): continue
             a = atr(h,l,c,14)
             if not a: continue
-            # pullback to EMA20/50 + bullish candle or RSI<50
             near_ema = l[-1] <= e20 + 0.5*a or l[-1] <= e50 + 0.5*a
             if not near_ema: continue
             if not (bullish(o,h,l,c) or rsi(c,14) < 50): continue
             sl = min(l[-3:]) - 0.5*a
-            if cur - sl < 1.5*a: sl = cur - 2.5*a
+            if cur - sl < 1.5*a:
+                sl = cur - 2.5*a
             risk = cur - sl
             if risk <= 0: continue
             tp1 = cur + 2.0*risk
@@ -160,9 +212,11 @@ def run():
             risk_amt = balance * RISK_PCT
             qty = risk_amt / risk_unit if risk_unit > 0 else 0
             max_n = balance * MAX_NOTIONAL
-            if qty*entry > max_n: qty = max_n/entry
+            if qty*entry > max_n:
+                qty = max_n/entry
             notional = qty*entry
-            if notional < 5.0: continue
+            if notional < 5.0:
+                continue
             cost = notional*(1+FEE_RATE)
             if cost > balance:
                 qty = balance*0.98/(entry*(1+FEE_RATE))
@@ -173,10 +227,13 @@ def run():
 
     print("\n📊 SUMMARY")
     if not trades:
-        print("⚠️ No trades"); return
-    wins=[t for t in trades if t["pnl"]>0]; losses=[t for t in trades if t["pnl"]<=0]
+        print("⚠️ No trades")
+        return
+    wins=[t for t in trades if t["pnl"]>0]
+    losses=[t for t in trades if t["pnl"]<=0]
     wr=len(wins)/len(trades)*100
-    gp=sum(t["pnl"] for t in wins); gl=abs(sum(t["pnl"] for t in losses))
+    gp=sum(t["pnl"] for t in wins)
+    gl=abs(sum(t["pnl"] for t in losses))
     pf=gp/gl if gl>0 else 0
     exp=sum(t["pct"] for t in trades)/len(trades)
     print(f"Trades: {len(trades)} | WR: {wr:.1f}% | PF: {pf:.2f} | Exp: {exp:+.2f}%")
@@ -188,3 +245,4 @@ def run():
 
 if __name__ == "__main__":
     run()
+EOF
