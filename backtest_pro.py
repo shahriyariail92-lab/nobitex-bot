@@ -1,3 +1,4 @@
+from strategy_pro import evaluate_setup, btc_regime_from_candles, ema
 if position is not None:
     p = position
     sym = p["symbol"]
