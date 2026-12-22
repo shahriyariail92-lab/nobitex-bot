@@ -1,10 +1,7 @@
+cat << 'EOF' > /root/nobitex-bot/backtest_pro.py
 """
 backtest_pro.py — Portfolio-level multi-regime backtest (v2.1)
 ==============================================================
-- Uses strategy_pro.evaluate_setup (v2.1)
-- 4H timeframe, 400 days, fee + slippage aware
-- Single open position at a time, scanner picks highest score setup
-- Clean exits: SL first, partial TP1, final TP2, trailing, EMA50 break, time stop, max hold
 """
 
 import time
@@ -19,7 +16,7 @@ RISK_PCT = 0.01
 MAX_NOTIONAL_PCT = 0.50
 MIN_TRADE_USDT = 5.0
 INITIAL_BALANCE = 51.48
-RES = 240          # 4H
+RES = 240
 DAYS = 400
 SYMBOLS = [
     "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT",
@@ -133,7 +130,6 @@ def main():
         t = btc["t"][i]
         reg_now = btc_regimes[i]
 
-        # ================= MANAGE OPEN POSITION =================
         if position is not None:
             p = position
             sym = p["symbol"]
@@ -152,7 +148,6 @@ def main():
             closed = False
             exit_reason = "UNKNOWN"
 
-            # 1) SL first (conservative)
             if l_bar <= p["sl"]:
                 fill_base = o_bar if o_bar < p["sl"] else p["sl"]
                 fill = fill_base * (1 - SLIPPAGE)
@@ -163,7 +158,6 @@ def main():
                 closed = True
                 exit_reason = "SL"
 
-            # 2) Partial TP1
             if not closed and not p["partial_hit"] and h_bar >= p["tp1"]:
                 fill = p["tp1"] * (1 - SLIPPAGE)
                 portion = p["remaining"] * p["partial_pct"]
@@ -174,7 +168,6 @@ def main():
                 p["partial_hit"] = True
                 p["sl"] = max(p["sl"], p["entry"] + 0.2 * p["entry_atr"])
 
-            # 3) Final TP2
             if not closed and p["partial_hit"] and p["remaining"] > 1e-12 and h_bar >= p["tp2"]:
                 fill = p["tp2"] * (1 - SLIPPAGE)
                 proceeds = p["remaining"] * fill * (1 - FEE_RATE)
@@ -184,12 +177,10 @@ def main():
                 closed = True
                 exit_reason = "TP2"
 
-            # 4) Trailing after partial
             if not closed and p["partial_hit"]:
                 trail_sl = p["highest"] - p["trail_atr"] * p["entry_atr"]
                 p["sl"] = max(p["sl"], trail_sl)
 
-            # 5) EMA50 break exit for trend_pullback (unconditional calc to avoid UnboundLocalError)
             c_slice = d["c"][max(0, idx - 200):idx + 1]
             ema50_val = ema(c_slice, 50) if len(c_slice) >= 50 else None
             if (
@@ -207,7 +198,6 @@ def main():
                 closed = True
                 exit_reason = "EMA50_BREAK"
 
-            # 6) Time stop
             if (
                 not closed
                 and not p["partial_hit"]
@@ -223,7 +213,6 @@ def main():
                     closed = True
                     exit_reason = "TIME_STOP"
 
-            # 7) Max hold
             if not closed and p["bars_held"] >= 60:
                 fill = c_bar * (1 - SLIPPAGE)
                 proceeds = p["remaining"] * fill * (1 - FEE_RATE)
@@ -259,7 +248,6 @@ def main():
                 position = None
             continue
 
-        # ================= SCAN FOR NEW SETUP =================
         best = None
         for s, d in sym_data.items():
             idx = sym_idx[s].get(t)
@@ -327,7 +315,6 @@ def main():
             "regime": best["regime"],
         }
 
-    # Force close any open position at last bar
     if position is not None:
         p = position
         sym = p["symbol"]
@@ -357,7 +344,6 @@ def main():
             "entry_atr": round(p["entry_atr"], 6),
         })
 
-    # ================= METRICS =================
     print("\n" + "=" * 70)
     print("📊 SUMMARY")
     print("=" * 70)
@@ -428,21 +414,13 @@ def main():
     with open("backtest_pro_report.json", "w", encoding="utf-8") as f:
         json.dump({
             "config": {
-                "days": DAYS,
-                "res": RES,
-                "fee": FEE_RATE,
-                "risk_pct": RISK_PCT,
-                "max_notional_pct": MAX_NOTIONAL_PCT,
+                "days": DAYS, "res": RES, "fee": FEE_RATE,
+                "risk_pct": RISK_PCT, "max_notional_pct": MAX_NOTIONAL_PCT,
             },
             "metrics": {
-                "trades": len(trades),
-                "wr": wr,
-                "pf": pf,
-                "expectancy_pct": exp_pct,
-                "final_balance": balance,
-                "ret_pct": ret_pct,
-                "max_dd": max_dd,
-                "btc_buy_hold_pct": btc_bh,
+                "trades": len(trades), "wr": wr, "pf": pf,
+                "expectancy_pct": exp_pct, "final_balance": balance,
+                "ret_pct": ret_pct, "max_dd": max_dd, "btc_buy_hold_pct": btc_bh,
             },
             "reject_stats": dict(reject_stats),
             "trades": trades,
@@ -452,3 +430,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+EOF
