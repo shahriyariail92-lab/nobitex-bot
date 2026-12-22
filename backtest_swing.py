@@ -1,9 +1,9 @@
 """
-backtest_swing.py — BTC/ETH Daily Swing (v3.2)
+backtest_swing.py — BTC/ETH Daily Swing (v3.3)
 ==============================================
-- Fetch 4H from Nobitex and resample to 1D
-- No early 50% cut; move SL to BE at 1.5R, then trail 3.5 ATR or TP2 at 6R
-- Fee 0.35% per side + slippage 0.05%
+- Stricter entry: bullish reversal + RSI >= 40 (no falling knife) + volume/ADX filter
+- Exit: move SL to BE at 1.5R, trail 4.5 ATR or close below EMA20, TP2 6R
+- Clear exit reason labels (INITIAL_SL / TRAIL_SL / TP2 / EOD)
 """
 
 import time
@@ -18,11 +18,11 @@ MAX_NOTIONAL = 0.80
 INIT_BAL = 51.48
 DAYS = 1000
 RES_FETCH = 240
-SYMBOLS = ["BTCUSDT"]   # می‌توانید ["BTCUSDT", "ETHUSDT"] بگذارید
+SYMBOLS = ["BTCUSDT"]
 
-TP1_R = 1.5             # انتقال به BE در 1.5R (بدون فروش)
-TP2_R = 6.0             # هدف نهایی 6R یا تریل
-TRAIL_ATR = 3.5         # تریلینگ پس از رسیدن به 1.5R
+TP1_R = 1.5
+TP2_R = 6.0
+TRAIL_ATR = 4.5
 
 
 def fetch_4h(sym, res=240, days=1000):
@@ -125,6 +125,24 @@ def rsi(c, n=14):
     return 100 - 100 / (1 + ag / al)
 
 
+def adx(h, l, c, n=14):
+    if len(c) < n * 2:
+        return 0.0
+    tr, pdm, mdm = [], [], []
+    for i in range(1, len(c)):
+        tr.append(max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1])))
+        u = h[i] - h[i - 1]
+        dn = l[i - 1] - l[i]
+        pdm.append(u if (u > dn and u > 0) else 0)
+        mdm.append(dn if (dn > u and dn > 0) else 0)
+    a = sum(tr[-n:]) / n
+    if a == 0:
+        return 0.0
+    pdi = (sum(pdm[-n:]) / n) / a * 100
+    mdi = (sum(mdm[-n:]) / n) / a * 100
+    return abs(pdi - mdi) / (pdi + mdi) * 100 if (pdi + mdi) > 0 else 0.0
+
+
 def bullish(o, h, l, c):
     o1, h1, l1, c1 = o[-1], h[-1], l[-1], c[-1]
     o2, c2 = o[-2], c[-2]
@@ -142,7 +160,7 @@ def bullish(o, h, l, c):
 
 def run():
     print("=" * 70)
-    print(f"🧪 Swing v3.2 | {DAYS}d (1D from 4H) | Symbols: {SYMBOLS} | ${INIT_BAL}")
+    print(f"🧪 Swing v3.3 | {DAYS}d (1D from 4H) | Symbols: {SYMBOLS} | ${INIT_BAL}")
     print("=" * 70)
 
     data = {}
@@ -163,6 +181,7 @@ def run():
     trades = []
     peak = balance
     max_dd = 0.0
+    reject = defaultdict(int)
     start_i = 210
     end_i = min(len(d["t"]) for d in data.values())
 
@@ -176,21 +195,21 @@ def run():
             closed = False
             reason = ""
 
-            # 1) SL check
+            # 1) SL / trailing SL
             if lo <= pos["sl"]:
                 fill = (d["o"][i] if d["o"][i] < pos["sl"] else pos["sl"]) * (1 - SLIPPAGE)
                 proc = pos["qty"] * fill * (1 - FEE_RATE)
                 balance += proc
                 pos["proc"] += proc
                 closed = True
-                reason = "SL"
+                reason = "TRAIL_SL" if pos["be_moved"] else "INITIAL_SL"
 
-            # 2) Move SL to BE at TP1_R (1.5R) - no partial sell
+            # 2) BE at 1.5R
             if not closed and not pos["be_moved"] and hi >= pos["tp1"]:
                 pos["be_moved"] = True
                 pos["sl"] = max(pos["sl"], pos["entry"])
 
-            # 3) Trail after BE, or hit TP2
+            # 3) Trail or TP2
             if not closed and pos["be_moved"]:
                 pos["sl"] = max(pos["sl"], pos["high"] - TRAIL_ATR * pos["atr"])
                 if hi >= pos["tp2"]:
@@ -200,6 +219,17 @@ def run():
                     pos["proc"] += proc
                     closed = True
                     reason = "TP2"
+
+            # 4) Exit if closes below EMA20 after BE
+            if not closed and pos["be_moved"]:
+                e20_now = ema(d["c"][max(0, i - 30):i + 1], 20)
+                if e20_now is not None and cur < e20_now * 0.99:
+                    fill = cur * (1 - SLIPPAGE)
+                    proc = pos["qty"] * fill * (1 - FEE_RATE)
+                    balance += proc
+                    pos["proc"] += proc
+                    closed = True
+                    reason = "EMA20_BREAK"
 
             if closed:
                 pnl = pos["proc"] - pos["cost"]
@@ -213,26 +243,40 @@ def run():
                 pos = None
             continue
 
-        # Entry scan
+        # Entry scan (stricter)
         best = None
         for sym, d in data.items():
-            c, h, l, o = d["c"][:i + 1], d["h"][:i + 1], d["l"][:i + 1], d["o"][:i + 1]
-            if len(c) < 200:
+            c, h, l, o, v = d["c"][:i + 1], d["h"][:i + 1], d["l"][:i + 1], d["o"][:i + 1], d["v"][:i + 1]
+            if len(c) < 210:
                 continue
             e20, e50, e200 = ema(c, 20), ema(c, 50), ema(c, 200)
             if not (e20 and e50 and e200):
                 continue
             cur = c[-1]
             if not (e50 > e200 and cur > e200):
+                reject["macro_trend"] += 1
                 continue
             a = atr(h, l, c, 14)
             if not a:
                 continue
             near_ema = l[-1] <= e20 + 0.5 * a or l[-1] <= e50 + 0.5 * a
             if not near_ema:
+                reject["no_pullback"] += 1
                 continue
-            if not (bullish(o, h, l, c) or rsi(c, 14) < 50):
+            rsi_v = rsi(c, 14)
+            if not (bullish(o, h, l, c) and rsi_v >= 40):
+                reject["no_confirmation"] += 1
                 continue
+            adx_v = adx(h, l, c, 14)
+            if adx_v < 16:
+                reject["adx_low"] += 1
+                continue
+            avg_v = sum(v[-20:]) / 20 if sum(v[-20:]) > 0 else 1
+            vr = v[-1] / avg_v if avg_v > 0 else 1.0
+            if vr < 0.8:
+                reject["vol_low"] += 1
+                continue
+
             sl = min(l[-3:]) - 0.5 * a
             if cur - sl < 1.5 * a:
                 sl = cur - 2.5 * a
@@ -241,7 +285,7 @@ def run():
                 continue
             tp1 = cur + TP1_R * risk
             tp2 = cur + TP2_R * risk
-            score = 10
+            score = 10 + (adx_v - 16) / 2
             if best is None or score > best["score"]:
                 best = {"sym": sym, "entry": cur, "sl": sl, "tp1": tp1, "tp2": tp2, "atr": a, "score": score}
 
@@ -282,6 +326,8 @@ def run():
     print("\n📊 SUMMARY")
     if not trades:
         print("⚠️ No trades")
+        for k, v in sorted(reject.items(), key=lambda x: -x[1])[:10]:
+            print(f"   reject {k}: {v}")
         return
 
     wins = [t for t in trades if t["pnl"] > 0]
