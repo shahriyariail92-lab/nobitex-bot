@@ -1,8 +1,8 @@
 """
-backtest_swing.py — BTC/ETH Daily Swing (v3.1)
+backtest_swing.py — BTC/ETH Daily Swing (v3.2)
 ==============================================
-- Fetch 4H bars from Nobitex and resample to 1D
-- Only BTC & ETH, wide stops, partial TP1 (50%), trailing 3 ATR, TP2 5R
+- Fetch 4H from Nobitex and resample to 1D
+- No early 50% cut; move SL to BE at 1.5R, then trail 3.5 ATR or TP2 at 6R
 - Fee 0.35% per side + slippage 0.05%
 """
 
@@ -13,12 +13,16 @@ from collections import defaultdict
 
 FEE_RATE = 0.0035
 SLIPPAGE = 0.0005
-RISK_PCT = 0.015          # 1.5% risk per trade
+RISK_PCT = 0.015
 MAX_NOTIONAL = 0.80
 INIT_BAL = 51.48
 DAYS = 1000
-RES_FETCH = 240           # 4H bars from API (proven to work)
-SYMBOLS = ["BTCUSDT", "ETHUSDT"]
+RES_FETCH = 240
+SYMBOLS = ["BTCUSDT"]   # می‌توانید ["BTCUSDT", "ETHUSDT"] بگذارید
+
+TP1_R = 1.5             # انتقال به BE در 1.5R (بدون فروش)
+TP2_R = 6.0             # هدف نهایی 6R یا تریل
+TRAIL_ATR = 3.5         # تریلینگ پس از رسیدن به 1.5R
 
 
 def fetch_4h(sym, res=240, days=1000):
@@ -51,7 +55,6 @@ def fetch_4h(sym, res=240, days=1000):
             time.sleep(0.2)
         except Exception:
             break
-
     seen = set()
     keep = []
     for i, t in enumerate(d["t"]):
@@ -70,11 +73,7 @@ def resample_4h_to_1d(d4):
     days = {}
     for i in range(len(d4["t"])):
         day_key = d4["t"][i] // 86400
-        o = d4["o"][i]
-        h = d4["h"][i]
-        l = d4["l"][i]
-        c = d4["c"][i]
-        v = d4["v"][i]
+        o, h, l, c, v = d4["o"][i], d4["h"][i], d4["l"][i], d4["c"][i], d4["v"][i]
         if day_key not in days:
             days[day_key] = [d4["t"][i], o, h, l, c, v]
         else:
@@ -84,7 +83,6 @@ def resample_4h_to_1d(d4):
             rec[3] = min(rec[3], l)
             rec[4] = c
             rec[5] += v
-
     keys = sorted(days.keys())
     out = {"t": [], "o": [], "h": [], "l": [], "c": [], "v": []}
     for k in keys:
@@ -111,10 +109,7 @@ def ema(p, n):
 def atr(h, l, c, n=14):
     if len(c) < n + 1:
         return None
-    tr = [
-        max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1]))
-        for i in range(1, len(c))
-    ]
+    tr = [max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1])) for i in range(1, len(c))]
     return sum(tr[-n:]) / n
 
 
@@ -147,7 +142,7 @@ def bullish(o, h, l, c):
 
 def run():
     print("=" * 70)
-    print(f"🧪 Swing v3.1 | {DAYS}d (1D resampled from 4H) | ${INIT_BAL}")
+    print(f"🧪 Swing v3.2 | {DAYS}d (1D from 4H) | Symbols: {SYMBOLS} | ${INIT_BAL}")
     print("=" * 70)
 
     data = {}
@@ -175,35 +170,29 @@ def run():
         if pos:
             sym = pos["sym"]
             d = data[sym]
-            cur = d["c"][i]
-            hi = d["h"][i]
-            lo = d["l"][i]
+            cur, hi, lo = d["c"][i], d["h"][i], d["l"][i]
             pos["held"] += 1
             pos["high"] = max(pos["high"], hi)
             closed = False
             reason = ""
 
+            # 1) SL check
             if lo <= pos["sl"]:
-                fill = d["o"][i] if d["o"][i] < pos["sl"] else pos["sl"]
-                fill *= (1 - SLIPPAGE)
+                fill = (d["o"][i] if d["o"][i] < pos["sl"] else pos["sl"]) * (1 - SLIPPAGE)
                 proc = pos["qty"] * fill * (1 - FEE_RATE)
                 balance += proc
                 pos["proc"] += proc
                 closed = True
                 reason = "SL"
 
-            if not closed and not pos["tp1_hit"] and hi >= pos["tp1"]:
-                fill = pos["tp1"] * (1 - SLIPPAGE)
-                part = pos["qty"] * 0.5
-                proc = part * fill * (1 - FEE_RATE)
-                balance += proc
-                pos["proc"] += proc
-                pos["qty"] -= part
-                pos["tp1_hit"] = True
+            # 2) Move SL to BE at TP1_R (1.5R) - no partial sell
+            if not closed and not pos["be_moved"] and hi >= pos["tp1"]:
+                pos["be_moved"] = True
                 pos["sl"] = max(pos["sl"], pos["entry"])
 
-            if not closed and pos["tp1_hit"]:
-                pos["sl"] = max(pos["sl"], pos["high"] - 3 * pos["atr"])
+            # 3) Trail after BE, or hit TP2
+            if not closed and pos["be_moved"]:
+                pos["sl"] = max(pos["sl"], pos["high"] - TRAIL_ATR * pos["atr"])
                 if hi >= pos["tp2"]:
                     fill = pos["tp2"] * (1 - SLIPPAGE)
                     proc = pos["qty"] * fill * (1 - FEE_RATE)
@@ -224,18 +213,14 @@ def run():
                 pos = None
             continue
 
+        # Entry scan
         best = None
         for sym, d in data.items():
-            c = d["c"][:i + 1]
-            h = d["h"][:i + 1]
-            l = d["l"][:i + 1]
-            o = d["o"][:i + 1]
+            c, h, l, o = d["c"][:i + 1], d["h"][:i + 1], d["l"][:i + 1], d["o"][:i + 1]
             if len(c) < 200:
                 continue
-            e50 = ema(c, 50)
-            e200 = ema(c, 200)
-            e20 = ema(c, 20)
-            if not (e50 and e200 and e20):
+            e20, e50, e200 = ema(c, 20), ema(c, 50), ema(c, 200)
+            if not (e20 and e50 and e200):
                 continue
             cur = c[-1]
             if not (e50 > e200 and cur > e200):
@@ -254,14 +239,11 @@ def run():
             risk = cur - sl
             if risk <= 0:
                 continue
-            tp1 = cur + 2.0 * risk
-            tp2 = cur + 5.0 * risk
+            tp1 = cur + TP1_R * risk
+            tp2 = cur + TP2_R * risk
             score = 10
             if best is None or score > best["score"]:
-                best = {
-                    "sym": sym, "entry": cur, "sl": sl,
-                    "tp1": tp1, "tp2": tp2, "atr": a, "score": score
-                }
+                best = {"sym": sym, "entry": cur, "sl": sl, "tp1": tp1, "tp2": tp2, "atr": a, "score": score}
 
         if best:
             entry = best["entry"] * (1 + SLIPPAGE)
@@ -283,25 +265,19 @@ def run():
                 "sym": best["sym"], "entry": entry, "sl": best["sl"],
                 "tp1": best["tp1"], "tp2": best["tp2"],
                 "qty": qty, "cost": cost, "proc": 0.0,
-                "tp1_hit": False, "high": entry, "held": 0, "atr": best["atr"]
+                "be_moved": False, "high": entry, "held": 0, "atr": best["atr"]
             }
 
     if pos is not None:
         sym = pos["sym"]
         d = data[sym]
-        last_c = d["c"][-1]
-        fill = last_c * (1 - SLIPPAGE)
+        fill = d["c"][-1] * (1 - SLIPPAGE)
         proc = pos["qty"] * fill * (1 - FEE_RATE)
         balance += proc
         pos["proc"] += proc
         pnl = pos["proc"] - pos["cost"]
         pct = pnl / pos["cost"] * 100 if pos["cost"] > 0 else 0
-        trades.append({
-            "sym": sym, "pnl": pnl, "pct": pct,
-            "reason": "EOD", "held": pos["held"]
-        })
-        peak = max(peak, balance)
-        max_dd = max(max_dd, (peak - balance) / peak * 100 if peak > 0 else 0)
+        trades.append({"sym": sym, "pnl": pnl, "pct": pct, "reason": "EOD", "held": pos["held"]})
 
     print("\n📊 SUMMARY")
     if not trades:
@@ -333,12 +309,12 @@ def run():
     for k, v in sorted(rc.items(), key=lambda x: -x[1]):
         print(f"   {k}: {v}")
 
-    print("\nTop 5 wins:")
-    for t in sorted(trades, key=lambda x: -x["pct"])[:5]:
+    print("\nTop wins:")
+    for t in sorted(wins, key=lambda x: -x["pct"])[:5]:
         print(f"  WIN  {t['sym']:8s} {t['pct']:+.2f}% ({t['reason']}) held {t['held']}d")
 
-    print("\nTop 5 losses:")
-    for t in sorted(trades, key=lambda x: x["pct"])[:5]:
+    print("\nTop losses:")
+    for t in sorted(losses, key=lambda x: x["pct"])[:5]:
         print(f"  LOSS {t['sym']:8s} {t['pct']:+.2f}% ({t['reason']}) held {t['held']}d")
 
 
