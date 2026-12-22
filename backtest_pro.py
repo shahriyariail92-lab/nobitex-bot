@@ -1,7 +1,8 @@
-cat << 'EOF' > /root/nobitex-bot/backtest_pro.py
 """
 backtest_pro.py — Portfolio-level multi-regime backtest (v2.1)
 ==============================================================
+- Uses strategy_pro.evaluate_setup (v2.1)
+- 4H timeframe, 400 days, fee + slippage aware
 """
 
 import time
@@ -63,11 +64,9 @@ def fetch(sym, res=240, days=400):
             keep.append(i)
     for k in d:
         d[k] = [d[k][i] for i in keep]
-
     order = sorted(range(len(d["t"])), key=lambda i: d["t"][i])
     for k in d:
         d[k] = [d[k][i] for i in order]
-
     return d
 
 
@@ -377,57 +376,6 @@ def main():
     print(f"Max Drawdown (trade-close): {max_dd:.2f}%")
     print(f"BTC Buy&Hold same window: {btc_bh:+.2f}%")
 
-    print("\nExit reasons:")
-    rc = defaultdict(int)
-    for t in trades:
-        rc[t["exit_reason"]] += 1
-    for k, v in sorted(rc.items(), key=lambda x: -x[1]):
-        print(f"   {k}: {v}")
-
-    print("\nSetup types:")
-    sc = defaultdict(int)
-    for t in trades:
-        sc[t["setup_type"]] += 1
-    for k, v in sorted(sc.items(), key=lambda x: -x[1]):
-        print(f"   {k}: {v}")
-
-    print("\nReject stats (top 15):")
-    for k, v in sorted(reject_stats.items(), key=lambda x: -x[1])[:15]:
-        print(f"   {k}: {v}")
-
-    print("\nPer-symbol:")
-    ps = defaultdict(lambda: {"trades": 0, "pnl": 0.0})
-    for t in trades:
-        ps[t["symbol"]]["trades"] += 1
-        ps[t["symbol"]]["pnl"] += t["pnl_usdt"]
-    for s, v in sorted(ps.items(), key=lambda x: -x[1]["pnl"]):
-        print(f"   {s:10s} trades={v['trades']:3d} pnl=${v['pnl']:+.2f}")
-
-    print("\nTop 5 wins:")
-    for t in sorted(trades, key=lambda x: x["pnl_pct"], reverse=True)[:5]:
-        print(f"   {t['symbol']:10s} {t['setup_type']:16s} {t['pnl_pct']:+.2f}% ({t['exit_reason']})")
-
-    print("\nTop 5 losses:")
-    for t in sorted(trades, key=lambda x: x["pnl_pct"])[:5]:
-        print(f"   {t['symbol']:10s} {t['setup_type']:16s} {t['pnl_pct']:+.2f}% ({t['exit_reason']})")
-
-    with open("backtest_pro_report.json", "w", encoding="utf-8") as f:
-        json.dump({
-            "config": {
-                "days": DAYS, "res": RES, "fee": FEE_RATE,
-                "risk_pct": RISK_PCT, "max_notional_pct": MAX_NOTIONAL_PCT,
-            },
-            "metrics": {
-                "trades": len(trades), "wr": wr, "pf": pf,
-                "expectancy_pct": exp_pct, "final_balance": balance,
-                "ret_pct": ret_pct, "max_dd": max_dd, "btc_buy_hold_pct": btc_bh,
-            },
-            "reject_stats": dict(reject_stats),
-            "trades": trades,
-        }, f, indent=2, default=str)
-    print("\nSaved: backtest_pro_report.json")
-
 
 if __name__ == "__main__":
     main()
-EOF
