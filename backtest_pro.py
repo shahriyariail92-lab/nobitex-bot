@@ -168,15 +168,18 @@ def main():
                 trail_sl = p["highest"] - p["trail_atr"] * p["entry_atr"]
                 p["sl"] = max(p["sl"], trail_sl)
 
-            # 5) Regime flip for trend pullback before partial
-            if not closed and not p["partial_hit"] and p["setup_type"] == "trend_pullback" and reg_now == "down":
+            # 5) v2.1: exit only if candle closes below EMA50 (less churn)
+            if not closed and not p["partial_hit"] and p["setup_type"] == "trend_pullback":
+                d_cur = sym_data[sym]
+                ema50_bar = ema(d_cur["c"][max(0, idx-210):idx+1], 50)
+            if ema50_bar is not None and c_bar < ema50_bar * 0.985:
                 fill = c_bar * (1 - SLIPPAGE)
                 proceeds = p["remaining"] * fill * (1 - FEE_RATE)
                 balance += proceeds
                 p["proceeds"] += proceeds
                 p["remaining"] = 0.0
                 closed = True
-                exit_reason = "REGIME_FLIP"
+                exit_reason = "EMA50_BREAK"
 
             # 6) Time stop
             if not closed and not p["partial_hit"] and p["bars_held"] >= p["time_stop_bars"]:
