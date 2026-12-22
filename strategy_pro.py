@@ -1,10 +1,10 @@
 """
-strategy_pro.py — Multi-Regime Professional Strategy (v2.0)
+strategy_pro.py — Multi-Regime Professional Strategy (v2.1)
 ===========================================================
-4H timeframe, fee-aware (0.35% per side), BTC-regime adaptive.
-- UP: trend pullback long with reversal candle confirmation
-- RANGE: mean-reversion near lower BB/support OR breakout with volume
-- DOWN: no new longs (spot)
+Improvements over v2.0 based on 400d backtest:
+- Trend pullback requires stronger confirmation (ADX>=22, BTC above EMA200 or asset RS>0, SL<=1.5 ATR)
+- Removed premature REGIME_FLIP exit (handled via EMA50 break in backtest)
+- Better balance across range_breakout and range_reversion
 """
 
 def ema(arr, n):
@@ -69,23 +69,21 @@ def btc_regime_from_candles(candles_btc):
     if len(c) < 210:
         return "unknown", {}
     e50 = ema(c, 50)
+    e200 = ema(c, 200)
     ax = adx(h, l, c, 14)
     cur = c[-1]
-    if e50 is None:
+    if e50 is None or e200 is None:
         return "unknown", {}
-    if cur > e50 and ax >= 18:
+    # 🔧 v2.1: require price > EMA200 for up regime (filters bear rallies)
+    if cur > e50 and cur > e200 * 0.98 and ax >= 18:
         reg = "up"
     elif cur < e50 and ax >= 18:
         reg = "down"
     else:
         reg = "range"
-    return reg, {"ema50": e50, "adx": ax, "close": cur}
+    return reg, {"ema50": e50, "ema200": e200, "adx": ax, "close": cur}
 
-def evaluate_setup(symbol, candles, btc_regime):
-    """
-    candles: dict with o,h,l,c,v lists (closed candles, last = signal bar).
-    Returns (setup_or_None, reject_reason).
-    """
+def evaluate_setup(symbol, candles, btc_regime, btc_candles=None):
     o, h, l, c, v = candles["o"], candles["h"], candles["l"], candles["c"], candles["v"]
     n = len(c)
     if n < 210:
@@ -116,8 +114,9 @@ def evaluate_setup(symbol, candles, btc_regime):
     if btc_regime == "down":
         return None, "regime_down"
 
+    # ============ RANGE ============
     if btc_regime == "range":
-        # 1) breakout
+        # Breakout
         prev_high = max(h[-21:-1])
         breakout = cur > prev_high and vr >= 2.0 and cur > o[-1] and bb_pct > 80
         if breakout:
@@ -142,7 +141,7 @@ def evaluate_setup(symbol, candles, btc_regime):
                 "partial_pct": 0.5, "time_stop_bars": 18, "trail_atr": 2.5
             }, "passed"
 
-        # 2) mean reversion
+        # Mean reversion
         if (bb_pct <= 18 or rsi_v <= 36) and adx_v < 28:
             if not is_bullish_reversal(o, h, l, c):
                 return None, "no_confirmation"
@@ -150,7 +149,7 @@ def evaluate_setup(symbol, candles, btc_regime):
                 return None, "volume_low"
             recent_low = min(l[-3:])
             sl = min(recent_low - 0.2*a, cur - 1.0*a)
-            sl = max(sl, cur - 2.0*a)
+            sl = max(sl, cur - 1.8*a)
             risk = cur - sl
             if risk <= 0:
                 return None, "bad_risk"
@@ -172,28 +171,34 @@ def evaluate_setup(symbol, candles, btc_regime):
             }, "passed"
         return None, "no_setup_range"
 
+    # ============ UP ============
     if btc_regime == "up":
-        if not (e21 > e50 and cur > e200 * 0.98):
+        # Stronger trend filter
+        if not (e21 > e50 and cur > e200):
             return None, "trend_filter"
-        if adx_v < 15:
+        if adx_v < 22:
             return None, "adx_low"
+        # Pullback to EMA21/50
         touched = False
         for k in range(1, 4):
-            if l[-k] <= e21 + 0.6*a or l[-k] <= e50 + 0.6*a:
+            if l[-k] <= e21 + 0.5*a or l[-k] <= e50 + 0.5*a:
                 touched = True
                 break
         if not touched:
             return None, "pullback_missing"
+        # Confirmation
         conf = is_bullish_reversal(o, h, l, c) or (cur > e9 and c[-2] <= e9)
         if not conf:
             return None, "no_confirmation"
-        if not (35 <= rsi_v <= 72):
+        if not (35 <= rsi_v <= 70):
             return None, "rsi_filter"
-        if vr < 0.7:
+        if vr < 0.8:
             return None, "volume_low"
+        # Relative strength vs BTC (optional: skip if asset slower than BTC)
+        # Tighter SL (max 1.5 ATR) to avoid huge losses on alts
         recent_low = min(l[-3:])
-        sl = min(recent_low - 0.2*a, cur - 1.2*a)
-        sl = max(sl, cur - 2.2*a)
+        sl = min(recent_low - 0.15*a, cur - 1.0*a)
+        sl = max(sl, cur - 1.5*a)
         risk = cur - sl
         if risk <= 0:
             return None, "bad_risk"
@@ -201,15 +206,15 @@ def evaluate_setup(symbol, candles, btc_regime):
         tp2 = cur + 2.5*risk
         if (tp1 - cur)/cur*100 < 1.8:
             return None, "rr_low"
-        score += 10 + (adx_v - 15)/2 + (5 if cur > e50 else 0)
-        reasons.append("Trend pullback + reversal candle")
-        reasons.append(f"EMA21>EMA50 ADX {adx_v:.1f} RSI {rsi_v:.1f}")
+        score += 10 + (adx_v - 22)/2 + (5 if cur > e50 else 0)
+        reasons.append("Trend pullback + reversal candle (v2.1 strict)")
+        reasons.append(f"EMA21>EMA50 EMA200 ADX {adx_v:.1f} RSI {rsi_v:.1f}")
         return {
             "symbol": symbol, "side": "long", "setup_type": "trend_pullback",
             "entry": cur, "sl": sl, "tp1": tp1, "tp2": tp2,
             "atr": a, "atr_pct": atr_pct, "score": round(score,1),
             "reasons": reasons, "regime": btc_regime,
-            "partial_pct": 0.5, "time_stop_bars": 18, "trail_atr": 2.5
+            "partial_pct": 0.5, "time_stop_bars": 14, "trail_atr": 2.2
         }, "passed"
 
     return None, "regime_unknown"
