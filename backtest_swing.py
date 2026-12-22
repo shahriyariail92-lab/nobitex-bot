@@ -1,10 +1,10 @@
 """
-backtest_swing.py — BTC Daily Swing (v3.5)
+backtest_swing.py — BTC Daily Swing (v3.6)
 ==========================================
-- BTC only (ETH removed due to 0/7 losses on dead-cat bounces)
-- Entry: macro bull (EMA50>EMA200 & Close>EMA200) + pullback + bullish reversal candle
-- Exit: BE at 1.5R, trail 4 ATR or EMA20 break, TP2 at 6R
-- Includes first-half / second-half out-of-sample report
+Changes over v3.5:
+- Dead-Capital Exit: close position if not BE_moved after 30 daily bars
+- Stricter macro trend filter: e50 > e200*1.01 and close > e200*1.01
+- Keeps BTC-only, BE at 1.5R, trail 4 ATR / EMA20 break, TP2 6R
 """
 
 import time
@@ -24,6 +24,7 @@ SYMBOLS = ["BTCUSDT"]
 TP1_R = 1.5
 TP2_R = 6.0
 TRAIL_ATR = 4.0
+DEAD_CAPITAL_BARS = 30
 
 
 def fetch_4h(sym, res=240, days=1000):
@@ -56,6 +57,7 @@ def fetch_4h(sym, res=240, days=1000):
             time.sleep(0.2)
         except Exception:
             break
+
     seen = set()
     keep = []
     for i, t in enumerate(d["t"]):
@@ -84,6 +86,7 @@ def resample_4h_to_1d(d4):
             rec[3] = min(rec[3], l)
             rec[4] = c
             rec[5] += v
+
     keys = sorted(days.keys())
     out = {"t": [], "o": [], "h": [], "l": [], "c": [], "v": []}
     for k in keys:
@@ -143,7 +146,7 @@ def bullish(o, h, l, c):
 
 def run():
     print("=" * 70)
-    print(f"🧪 Swing v3.5 | {DAYS}d (1D from 4H) | Symbols: {SYMBOLS} | ${INIT_BAL}")
+    print(f"🧪 Swing v3.6 | {DAYS}d (1D from 4H) | Symbols: {SYMBOLS} | ${INIT_BAL}")
     print("=" * 70)
 
     data = {}
@@ -178,6 +181,7 @@ def run():
             closed = False
             reason = ""
 
+            # 1) SL / trailing SL hit
             if lo <= pos["sl"]:
                 fill = (d["o"][i] if d["o"][i] < pos["sl"] else pos["sl"]) * (1 - SLIPPAGE)
                 proc = pos["qty"] * fill * (1 - FEE_RATE)
@@ -186,10 +190,12 @@ def run():
                 closed = True
                 reason = "TRAIL_SL" if pos["be_moved"] else "INITIAL_SL"
 
+            # 2) Move SL to BE at 1.5R
             if not closed and not pos["be_moved"] and hi >= pos["tp1"]:
                 pos["be_moved"] = True
                 pos["sl"] = max(pos["sl"], pos["entry"])
 
+            # 3) Trail or hit TP2
             if not closed and pos["be_moved"]:
                 pos["sl"] = max(pos["sl"], pos["high"] - TRAIL_ATR * pos["atr"])
                 if hi >= pos["tp2"]:
@@ -200,6 +206,7 @@ def run():
                     closed = True
                     reason = "TP2"
 
+            # 4) EMA20 break after BE
             if not closed and pos["be_moved"]:
                 e20_now = ema(d["c"][max(0, i - 30):i + 1], 20)
                 if e20_now is not None and cur < e20_now * 0.985:
@@ -209,6 +216,15 @@ def run():
                     pos["proc"] += proc
                     closed = True
                     reason = "EMA20_BREAK"
+
+            # 5) Dead-capital exit (if not BE_moved after 30 bars)
+            if not closed and not pos["be_moved"] and pos["held"] >= DEAD_CAPITAL_BARS:
+                fill = cur * (1 - SLIPPAGE)
+                proc = pos["qty"] * fill * (1 - FEE_RATE)
+                balance += proc
+                pos["proc"] += proc
+                closed = True
+                reason = "DEAD_CAPITAL"
 
             if closed:
                 pnl = pos["proc"] - pos["cost"]
@@ -223,6 +239,7 @@ def run():
                 pos = None
             continue
 
+        # Entry scan
         best = None
         for sym, d in data.items():
             c, h, l, o = d["c"][:i + 1], d["h"][:i + 1], d["l"][:i + 1], d["o"][:i + 1]
@@ -232,7 +249,7 @@ def run():
             if not (e20 and e50 and e200):
                 continue
             cur = c[-1]
-            if not (e50 > e200 and cur > e200):
+            if not (e50 > e200 * 1.01 and cur > e200 * 1.01):
                 reject["macro_trend"] += 1
                 continue
             a = atr(h, l, c, 14)
