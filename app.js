@@ -1,5 +1,5 @@
 // @ts-nocheck
-const API_URL = "http://188.121.110.152:5000";
+const API_URL = "http://81.12.51.52:5000";
 
 document.addEventListener("DOMContentLoaded", () => {
     const overlay = document.getElementById('login-overlay');
