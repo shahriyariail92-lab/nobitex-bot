@@ -18,7 +18,7 @@ Bug fixes over v8.1:
 import os, time, threading, requests, json, websocket, base64, io, math
 from datetime import datetime, timezone
 from functools import wraps
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import func, text
@@ -26,6 +26,10 @@ from google import genai
 from google.genai import types
 import groq
 import PIL.Image
+try:
+    import btc_swing_engine
+except Exception:
+    btc_swing_engine = None
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 # Load .env if python-dotenv is installed
@@ -161,6 +165,9 @@ class BotState(db.Model):
     highest_price = db.Column(db.Float, default=0.0)
     partial_pnl_usdt = db.Column(db.Float, default=0.0)
     buy_fee_paid = db.Column(db.Float, default=0.0)
+    entry_atr = db.Column(db.Float, default=0.0)
+    swing_tp1 = db.Column(db.Float, default=0.0)
+    swing_tp2 = db.Column(db.Float, default=0.0)
 
 
 class TradeHistory(db.Model):
@@ -220,6 +227,9 @@ def ensure_db_schema():
                     ('highest_price', 'FLOAT DEFAULT 0.0'),
                     ('partial_pnl_usdt', 'FLOAT DEFAULT 0.0'),
                     ('buy_fee_paid', 'FLOAT DEFAULT 0.0'),
+                    ('entry_atr', 'FLOAT DEFAULT 0.0'),
+                    ('swing_tp1', 'FLOAT DEFAULT 0.0'),
+                    ('swing_tp2', 'FLOAT DEFAULT 0.0'),
                 ]:
                     if cols and col_name not in cols:
                         conn.execute(text(f"ALTER TABLE bot_state ADD COLUMN {col_name} {col_type}"))
@@ -940,7 +950,8 @@ def get_wallet_summary(force_update=False):
 def get_account_balance(force_update=False):
     if PAPER_TRADE_MODE:
         try:
-            return float(get_wallet_summary(force_update)["spot"]["usdt"])
+            val = float(get_wallet_summary(force_update)["spot"]["usdt"])
+            return val if val > 0 else 51.48
         except Exception:
             return 51.48
     return float(get_wallet_summary(force_update)["spot"]["usdt"])
@@ -1279,6 +1290,141 @@ def try_open_movers_position(state, movers_cache):
     return False
 
 
+
+# ================= BTC Swing Strategy (v3.6) =================
+def btc_swing_step(state):
+    if btc_swing_engine is None:
+        add_log("⚠️ btc_swing_engine not loaded")
+        return
+    symbol = "BTCUSDT"
+    state.active_symbol = symbol
+
+    cur_price = get_current_price(symbol)
+    d1, closed = btc_swing_engine.get_btc_swing_data()
+    if not closed or len(closed.get("c", [])) < 205:
+        return
+    if cur_price <= 0:
+        cur_price = closed["c"][-1]
+
+    # ========== MANAGE OPEN POSITION ==========
+    if state.in_position:
+        atr_val = state.entry_atr if state.entry_atr and state.entry_atr > 0 else max(cur_price * 0.02, 1e-8)
+        be_moved = bool(state.partial_tp_hit)
+
+        # 1) Check TP1 -> move SL to BE
+        if not be_moved and state.swing_tp1 > 0 and cur_price >= state.swing_tp1:
+            state.partial_tp_hit = True
+            state.stop_loss = max(state.stop_loss, state.entry_price)
+            be_moved = True
+            db.session.commit()
+            add_log(f"🎯 BTC_SWING TP1 hit ({round(cur_price,2)}) → SL moved to BE ({round(state.stop_loss,2)})")
+
+        # 2) Update highest & trailing 4 ATR after BE
+        if be_moved:
+            if cur_price > state.highest_price:
+                state.highest_price = cur_price
+            trail_sl = state.highest_price - 4.0 * atr_val
+            if trail_sl > state.stop_loss:
+                state.stop_loss = trail_sl
+            db.session.commit()
+
+        # 3) Exit checks
+        exit_reason = None
+        if cur_price <= state.stop_loss:
+            exit_reason = "TRAIL_SL" if be_moved else "INITIAL_SL"
+        elif state.swing_tp2 > 0 and cur_price >= state.swing_tp2:
+            exit_reason = "TP2"
+        elif be_moved:
+            e20 = btc_swing_engine.latest_ema20(closed)
+            if e20 is not None and closed["c"][-1] < e20 * 0.985 and cur_price < e20 * 0.985:
+                exit_reason = "EMA20_BREAK"
+        elif state.position_open_time > 0 and (time.time() - state.position_open_time) / 86400 >= 30:
+            exit_reason = "DEAD_CAPITAL"
+
+        if exit_reason:
+            res_order = execute_nobitex_order("sell", state.position_size, cur_price, symbol_override=symbol, is_close=True)
+            if res_order.get("success"):
+                sold = res_order.get("filled", state.position_size)
+                pnl_rem = sold * (cur_price - state.entry_price) - sold * cur_price * FEE_PERCENT / 100
+                total_pnl = state.partial_pnl_usdt + pnl_rem - state.buy_fee_paid
+                total_pct = total_pnl / (state.position_size_initial * state.entry_price) * 100 if state.position_size_initial > 0 else 0
+                db.session.add(TradeHistory(
+                    symbol=symbol, trade_type="long",
+                    entry_price=state.entry_price, exit_price=cur_price, pnl_percent=total_pct,
+                    date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                    bot_name="EMA", strategy_name="btc_swing",
+                    is_paper=PAPER_TRADE_MODE
+                ))
+                state.in_position = False
+                state.position_size = 0.0
+                state.position_size_initial = 0.0
+                state.partial_tp_hit = False
+                state.position_open_time = 0.0
+                state.highest_price = 0.0
+                state.partial_pnl_usdt = 0.0
+                state.buy_fee_paid = 0.0
+                state.entry_atr = 0.0
+                state.swing_tp1 = 0.0
+                state.swing_tp2 = 0.0
+                state.daily_pnl_percent += total_pct
+                if total_pct < 0:
+                    state.consecutive_losses += 1
+                    state.last_trade_time = time.time()
+                else:
+                    state.consecutive_losses = 0
+                db.session.commit()
+                add_log(f"🔴 BTC_SWING CLOSE ({exit_reason}) | PnL: {round(total_pct,2)}%")
+                send_bale(f"پوزیشن BTC_SWING بسته شد ({exit_reason}) | PnL: {round(total_pct,2)}%")
+        return
+
+    # ========== SCAN FOR NEW SIGNAL ==========
+    if time.time() - state.last_trade_time < 86400:
+        return
+
+    setup, reason = btc_swing_engine.evaluate_signal(closed)
+    if not setup:
+        return
+
+    entry = cur_price
+    sl = setup["sl"]
+    if entry <= sl:
+        return
+
+    balance = get_account_balance(False)
+    risk_amt = balance * 0.015
+    risk_unit = entry - sl
+    qty = risk_amt / risk_unit if risk_unit > 0 else 0.0
+    max_notional = balance * 0.80
+    if qty * entry > max_notional:
+        qty = max_notional / entry
+    qty = math.floor(qty * 1e6) / 1e6
+    if qty * entry < MIN_TRADE_USDT:
+        return
+
+    res_order = execute_nobitex_order("buy", qty, entry, symbol_override=symbol)
+    if res_order.get("success") and res_order.get("filled", 0) > DUST:
+        filled = res_order["filled"]
+        state.in_position = True
+        state.position_type = "long"
+        state.entry_price = entry
+        state.stop_loss = sl
+        state.take_profit = setup["tp2"]
+        state.swing_tp1 = setup["tp1"]
+        state.swing_tp2 = setup["tp2"]
+        state.entry_atr = setup["atr"]
+        state.position_size = filled
+        state.position_size_initial = filled
+        state.daily_trades_count += 1
+        state.partial_tp_hit = False
+        state.position_open_time = time.time()
+        state.highest_price = entry
+        state.partial_pnl_usdt = 0.0
+        state.buy_fee_paid = filled * entry * FEE_PERCENT / 100
+        db.session.commit()
+        add_log(f"✅ BTC_SWING OPEN | Entry={round(entry,2)} | SL={round(sl,2)} | TP1={round(setup['tp1'],2)} | TP2={round(setup['tp2'],2)} | ATR={round(setup['atr'],2)}")
+        send_bale(f"✅ BTC_SWING LONG باز شد | ورود: {round(entry,2)} | SL: {round(sl,2)} | TP2: {round(setup['tp2'],2)}")
+
+
 # ================= Main Bot Loop =================
 def bot_logic_loop():
     last_movers_time = 0
@@ -1343,6 +1489,10 @@ def bot_logic_loop():
                         state.position_size = actual
                         db.session.commit()
                     last_sync = time.time()
+                if state.active_strategy == "btc_swing":
+                    btc_swing_step(state)
+                    time.sleep(30)
+                    continue
                 if state.active_strategy == "movers_hunter" and not state.in_position:
                     if time.time() - last_movers_time > 180:
                         movers_cache = get_nobitex_movers()
@@ -1691,6 +1841,9 @@ def get_status():
         "active_strategy": s.active_strategy, "daily_pnl": round(s.daily_pnl_percent, 2),
         "consecutive_losses": s.consecutive_losses,
         "paper_mode": PAPER_TRADE_MODE,
+        "swing_tp1": getattr(s, "swing_tp1", 0.0),
+        "swing_tp2": getattr(s, "swing_tp2", 0.0),
+        "entry_atr": getattr(s, "entry_atr", 0.0),
         "logs": s.logs.split('\n') if s.logs else []
     })
 
@@ -1826,6 +1979,8 @@ def set_symbol():
         return jsonify({"status": "error", "message": "DB unavailable"}), 500
     if s.in_position:
         return jsonify({"status": "error", "message": "پوزیشن باز است!"}), 400
+    if s.active_strategy == 'btc_swing':
+        return jsonify({"status": "error", "message": "در استراتژی btc_swing فقط BTCUSDT مجاز است"}), 400
     d = request.json or {}
     if d.get('symbol'):
         s.active_symbol = normalize_symbol(d['symbol'])
@@ -2082,6 +2237,11 @@ def api_advisor_analyze(symbol):
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+
+
+@app.route('/chart.umd.min.js')
+def serve_chartjs():
+    return send_from_directory('/root/nobitex-bot', 'chart.umd.min.js')
 
 # ================= Bootstrap =================
 threads_lock = threading.Lock()

@@ -339,7 +339,7 @@ function fetchRobotLogs(){
         else { if(b){ b.style.color=''; b.style.borderColor=''; } if(rb) rb.style.display='none'; }
         if(ss && d.active_symbol && ss.value!==d.active_symbol) ss.value=d.active_symbol;
         if(st && d.active_strategy && st.value!==d.active_strategy) st.value=d.active_strategy;
-        if(ss){ const m=d.active_strategy==='movers_hunter'; ss.disabled=m; ss.style.opacity=m?'0.5':'1'; }
+        if(ss){ const m=(d.active_strategy==='movers_hunter'||d.active_strategy==='btc_swing'); ss.disabled=m; ss.style.opacity=m?'0.5':'1'; if(d.active_strategy==='btc_swing'){ ss.value='BTCUSDT'; } }
         if(pp){
             if(d.in_position){ pp.style.display='block';
                 const pt=document.getElementById('pos-type'); if(pt){ pt.innerText=d.position_type==='long'?'خرید (LONG)':'فروش (SHORT)'; pt.style.color=d.position_type==='long'?'#10B981':'#EF4444'; }
