@@ -1,25 +1,16 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
-Technicalist Pro v7.2 — conservative multi-timeframe portfolio backtest
+Technicalist Pro v7.2.1 — conservative multi-timeframe portfolio backtest
 Educational research prototype. Not a live trading bot.
 
-Install:
-    pip install requests
-
-Run:
-    python technicalist_pro_v72.py
-
-Important:
-- Uses Nobitex UDF OHLCV endpoint from the supplied v7.1 script.
-- Treats UDF timestamps as candle OPEN timestamps.
-- Signals are evaluated only after a 15m candle closes; entry is next 15m open.
-- Uses 15m OHLC for execution. If stop and target are both touched in one bar,
-  stop is assumed first (conservative, but still not tick-accurate).
-- Funding, exchange-specific contract rules, liquidation and historical fee tiers
-  are NOT available from this OHLCV endpoint. Configure fee/slippage conservatively.
+Improvements over v7.2:
+- Fixed equity curve & Max Drawdown calculation (mark-to-market every 15m)
+- Added margin_used tracking and total margin cap
+- Updated risk_usdt after TP1/BE/trailing
+- Configurable via env: BT_DAYS, BT_FEE, BT_SLIPPAGE, BT_LEVERAGE, BT_SYMBOLS
+- Safer default DAYS=120 for 15m history depth on Nobitex UDF
 """
 
+import os
 import time
 import json
 import math
@@ -33,26 +24,29 @@ import requests
 
 # ------------------------- CONFIG -------------------------
 SYMBOLS = [
-    "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT",
-    "ADAUSDT", "AVAXUSDT", "DOTUSDT", "LINKUSDT", "TRXUSDT"
+    s.strip().upper() for s in os.environ.get(
+        "BT_SYMBOLS",
+        "BTCUSDT,ETHUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,DOTUSDT,LINKUSDT,TRXUSDT"
+    ).split(",") if s.strip()
 ]
-DAYS = 240
+DAYS = int(os.environ.get("BT_DAYS", "120"))          # 15m depth: 120d safe, 240d may hit API limits
 BASE_MINUTES = 15
 INITIAL_BALANCE = 51.48
 
 # Risk / portfolio
-RISK_PER_TRADE = 0.005           # 0.5% of current equity
-MAX_MARGIN_FRACTION = 0.20       # at most 20% equity used as initial margin per position
-LEVERAGE = 2.0
+RISK_PER_TRADE = 0.005
+MAX_MARGIN_FRACTION = 0.20       # per position margin cap
+LEVERAGE = float(os.environ.get("BT_LEVERAGE", "2.0"))
 MAX_OPEN_POSITIONS = 3
-MAX_TOTAL_OPEN_RISK = 0.02       # estimated stop risk across open positions
-DAILY_LOSS_LIMIT = 0.03          # stop opening new positions after -3% realized daily PnL
+MAX_TOTAL_OPEN_RISK = 0.02
+MAX_TOTAL_MARGIN_FRACTION = 0.60  # across all open positions
+DAILY_LOSS_LIMIT = 0.03
 MAX_HOLD_HOURS = 24
 
-# Costs: placeholders, NOT confirmed Nobitex futures fee schedule
-TAKER_FEE_RATE = 0.001           # 0.10% per side
-SLIPPAGE_RATE = 0.0005            # 0.05% per side
-FUNDING_RATE_PER_8H = 0.0         # set from actual historical funding data; zero is NOT realistic
+# Costs (override via env; Nobitex spot/margin fee is ~0.35% per side)
+TAKER_FEE_RATE = float(os.environ.get("BT_FEE", "0.001"))
+SLIPPAGE_RATE = float(os.environ.get("BT_SLIPPAGE", "0.0005"))
+FUNDING_RATE_PER_8H = float(os.environ.get("BT_FUNDING", "0.0"))
 MIN_NOTIONAL_USDT = 6.0
 
 # Strategy
@@ -70,7 +64,7 @@ TRAIL_ATR_MULT = 2.0
 # Data
 API_URL = "https://apiv2.nobitex.ir/market/udf/history"
 REQUEST_TIMEOUT = 20
-REQUEST_PAUSE = 0.20
+REQUEST_PAUSE = 0.15
 MAX_RETRIES = 4
 WARMUP_4H_BARS = 220
 
@@ -86,8 +80,7 @@ log = logging.getLogger("TechnicalistPro")
 
 
 # ------------------------- DATA -------------------------
-def fetch_history(symbol, resolution=15, days=240):
-    """Fetch UDF candles in chunks; deduplicate and sort by timestamp."""
+def fetch_history(symbol, resolution=15, days=120):
     end = int(time.time())
     start_all = end - days * 86400
     rows = {}
@@ -155,7 +148,6 @@ def fetch_history(symbol, resolution=15, days=240):
         return {"t": [], "open": [], "high": [], "low": [], "close": [], "volume": []}
 
     step = resolution * 60
-    # Keep only closed candles; UDF timestamps are assumed to be candle-open times.
     now = int(time.time())
     stamps = [s for s in stamps if s + step <= now]
     out = {"t": stamps, "open": [], "high": [], "low": [], "close": [], "volume": []}
@@ -167,7 +159,6 @@ def fetch_history(symbol, resolution=15, days=240):
         out["close"].append(c)
         out["volume"].append(v)
 
-    # Gap diagnostics
     gaps = sum(1 for a, b in zip(stamps, stamps[1:]) if b - a != step)
     if gaps:
         log.warning("%s has %d missing/non-contiguous candle intervals", symbol, gaps)
@@ -175,10 +166,8 @@ def fetch_history(symbol, resolution=15, days=240):
 
 
 def resample_ohlcv(data, minutes):
-    """Resample base candles to larger timeframes; output timestamp is bucket close."""
     step = minutes * 60
     buckets = {}
-    base_step = BASE_MINUTES * 60
     for i, stamp in enumerate(data["t"]):
         bucket = (stamp // step) * step
         row = buckets.get(bucket)
@@ -198,7 +187,6 @@ def resample_ohlcv(data, minutes):
     expected = minutes // BASE_MINUTES
     for bucket in sorted(buckets):
         r = buckets[bucket]
-        # Only accept complete buckets, avoiding partial first/last higher-TF candles.
         if r[6] != expected:
             continue
         result["t"].append(bucket + step)
@@ -265,7 +253,6 @@ def adx_series(high, low, close, period=14):
             abs(low[i] - close[i - 1])
         )
 
-    # Wilder smoothing, seeded after period observations.
     atr = rma_series(tr, period)
     psm = rma_series(plus_dm, period)
     msm = rma_series(minus_dm, period)
@@ -282,7 +269,6 @@ def adx_series(high, low, close, period=14):
     if len(valid) < period:
         return [None] * n
 
-    # Preserve the original index positions while applying Wilder smoothing to DX.
     out = [None] * n
     first_indices = [i for i, x in enumerate(dx) if x is not None]
     seed_indices = first_indices[:period]
@@ -315,7 +301,6 @@ def latest_index(close_times, timestamp):
 
 
 def get_signal(i, base, f15, h1, f1, h4, f4, close_times_1h, close_times_4h):
-    """Signal after base candle i closes; higher TF bars must already be closed."""
     close_time = base["t"][i] + BASE_MINUTES * 60
     j1 = latest_index(close_times_1h, close_time)
     j4 = latest_index(close_times_4h, close_time)
@@ -346,7 +331,6 @@ def get_signal(i, base, f15, h1, f1, h4, f4, close_times_1h, close_times_4h):
     long_trend = c4 > e50_4 > e200_4 and c1 > e20_1 > e50_1
     short_trend = c4 < e50_4 < e200_4 and c1 < e20_1 < e50_1
 
-    # Pullback reclaim / rejection on a completed 15m candle.
     if long_trend and e9 > e21 and prev_close <= prev_e9 and c15 > e9:
         return {"side": "LONG", "atr": atr, "signal_close": c15}
     if short_trend and e9 < e21 and prev_close >= prev_e9 and c15 < e9:
@@ -356,7 +340,6 @@ def get_signal(i, base, f15, h1, f1, h4, f4, close_times_1h, close_times_4h):
 
 # ------------------------- EXECUTION / ACCOUNTING -------------------------
 def adverse_price(price, side, action):
-    """Apply simple adverse slippage. action is BUY or SELL."""
     if action == "BUY":
         return price * (1.0 + SLIPPAGE_RATE)
     return price * (1.0 - SLIPPAGE_RATE)
@@ -397,6 +380,13 @@ def mark_to_market(position, close_price):
     return qty * (close_price - position["entry_fill"]) if position["side"] == "LONG" else qty * (position["entry_fill"] - close_price)
 
 
+def update_remaining_risk(p):
+    if p["side"] == "LONG":
+        p["risk_usdt"] = max(0.0, (p["entry_fill"] - p["stop"]) * p["qty_remaining"])
+    else:
+        p["risk_usdt"] = max(0.0, (p["stop"] - p["entry_fill"]) * p["qty_remaining"])
+
+
 # ------------------------- BACKTEST -------------------------
 def prepare_symbol(symbol):
     log.info("Downloading %s (%dm, %dd)...", symbol, BASE_MINUTES, DAYS)
@@ -407,7 +397,7 @@ def prepare_symbol(symbol):
     h1 = resample_ohlcv(base, 60)
     h4 = resample_ohlcv(base, 240)
     if len(h4["close"]) < WARMUP_4H_BARS:
-        log.warning("%s insufficient 4H warmup bars: %d", symbol, len(h4["close"]))
+        log.warning("%s insufficient 4H warmup bars: %d (need %d)", symbol, len(h4["close"]), WARMUP_4H_BARS)
         return None
     return {
         "base": base, "f15": add_features(base),
@@ -419,11 +409,11 @@ def prepare_symbol(symbol):
 
 def run_backtest():
     print("\n" + "=" * 72)
-    print("TECHNICALIST PRO v7.2 | CONSERVATIVE MULTI-TF PORTFOLIO BACKTEST")
+    print("TECHNICALIST PRO v7.2.1 | CONSERVATIVE MULTI-TF PORTFOLIO BACKTEST")
     print("=" * 72)
-    print("WARNING: fee/slippage are configurable placeholders; funding/liquidation are not modeled.")
-    print(f"Balance=${INITIAL_BALANCE:.2f} | Risk={RISK_PER_TRADE*100:.2f}% | Leverage={LEVERAGE}x")
+    print(f"Balance=${INITIAL_BALANCE:.2f} | Risk={RISK_PER_TRADE*100:.2f}% | Leverage={LEVERAGE}x | Fee/side={TAKER_FEE_RATE*100:.3f}%")
     print(f"Symbols={len(SYMBOLS)} | Days={DAYS} | Base TF={BASE_MINUTES}m")
+    print("WARNING: funding/liquidation not modeled; fee/slippage must be set realistically for Nobitex.")
     print("=" * 72)
 
     datasets = {}
@@ -436,9 +426,8 @@ def run_backtest():
             log.exception("Failed preparing %s: %s", symbol, exc)
 
     if not datasets:
-        raise RuntimeError("No usable market data. Verify symbols and Nobitex UDF endpoint.")
+        raise RuntimeError("No usable market data. Try smaller BT_DAYS (e.g. 60) or fewer symbols.")
 
-    # Global event timeline: each event is the open time of a 15m candle.
     events = []
     for symbol, d in datasets.items():
         events.extend((stamp, symbol, i) for i, stamp in enumerate(d["base"]["t"]))
@@ -453,74 +442,87 @@ def run_backtest():
     rejected = defaultdict(int)
     equity_curve = []
     last_close = {}
+    margin_used = 0.0
+    prev_stamp = None
 
     def open_risk_total():
-        total = 0.0
-        for p in positions.values():
-            total += p["risk_usdt"]
-        return total
+        return sum(p["risk_usdt"] for p in positions.values())
+
+    def snapshot_equity(stamp):
+        nonlocal peak_equity, max_dd
+        unrealized = 0.0
+        for sym, p in positions.items():
+            px = last_close.get(sym, p["entry_fill"])
+            unrealized += mark_to_market(p, px)
+        equity_now = balance + unrealized
+        peak_equity = max(peak_equity, equity_now)
+        if peak_equity > 0:
+            dd = (peak_equity - equity_now) / peak_equity
+            max_dd = max(max_dd, dd)
+        equity_curve.append({"timestamp": stamp, "equity": round(equity_now, 6)})
 
     for stamp, symbol, i in events:
+        # snapshot at the start of each new 15m timestamp (after all symbols of prev stamp processed)
+        if prev_stamp is not None and stamp != prev_stamp:
+            snapshot_equity(prev_stamp)
+        prev_stamp = stamp
+
         d = datasets[symbol]
         base = d["base"]
         o, hi, lo, cl = base["open"][i], base["high"][i], base["low"][i], base["close"][i]
         last_close[symbol] = cl
         day_key = datetime.fromtimestamp(stamp, tz=timezone.utc).strftime("%Y-%m-%d")
 
-        # Manage an existing position using this candle's OHLC.
+        # Manage existing position
         if symbol in positions:
             p = positions[symbol]
             p["bars_held"] += 1
-            # Conservative gap handling: if open has crossed stop, fill at open (worse).
+
+            exit_raw = None
+            reason = None
             if p["side"] == "LONG":
                 if o <= p["stop"]:
                     exit_raw, reason = o, "STOP_GAP"
                 elif lo <= p["stop"]:
                     exit_raw, reason = p["stop"], "STOP"
-                else:
-                    exit_raw, reason = None, None
             else:
                 if o >= p["stop"]:
                     exit_raw, reason = o, "STOP_GAP"
                 elif hi >= p["stop"]:
                     exit_raw, reason = p["stop"], "STOP"
-                else:
-                    exit_raw, reason = None, None
 
-            # Stop is checked before target when both can be hit in the same candle.
             if exit_raw is not None:
                 close_piece(p, p["qty_remaining"], exit_raw, reason)
                 net = p["realized_pnl"]
                 balance += net
                 trades.append(finalize_trade(p, stamp, reason, net))
+                margin_used = max(0.0, margin_used - p["margin"])
                 del positions[symbol]
                 daily_realized[day_key] += net
                 continue
 
             # TP1
             if not p["tp1_done"] and target_hit(p["side"], lo, hi, p["tp1"]):
-                qty_part = p["qty_initial"] * TP1_CLOSE_FRACTION
-                qty_part = min(qty_part, p["qty_remaining"])
+                qty_part = min(p["qty_initial"] * TP1_CLOSE_FRACTION, p["qty_remaining"])
                 close_piece(p, qty_part, p["tp1"], "TP1")
                 p["tp1_done"] = True
-                # Move remaining stop beyond entry by ATR buffer.
                 if p["side"] == "LONG":
                     p["stop"] = max(p["stop"], p["entry_fill"] + BE_ATR_BUFFER * p["atr_entry"])
                 else:
                     p["stop"] = min(p["stop"], p["entry_fill"] - BE_ATR_BUFFER * p["atr_entry"])
+                update_remaining_risk(p)
 
-                # If the newly tightened stop is also crossed in this same candle,
-                # close the remainder conservatively rather than granting a free ride.
                 if stop_hit(p["side"], lo, hi, p["stop"]):
                     close_piece(p, p["qty_remaining"], p["stop"], "POST_TP1_STOP_SAME_BAR")
                     net = p["realized_pnl"]
                     balance += net
                     trades.append(finalize_trade(p, stamp, "POST_TP1_STOP_SAME_BAR", net))
+                    margin_used = max(0.0, margin_used - p["margin"])
                     del positions[symbol]
                     daily_realized[day_key] += net
                     continue
 
-            # Trailing stop update only after the current bar is evaluated.
+            # Trailing stop update after bar evaluation
             favorable = (hi - p["entry_fill"]) if p["side"] == "LONG" else (p["entry_fill"] - lo)
             if favorable >= TRAIL_ACTIVATE_R * p["risk_distance"]:
                 candidate = cl - p["atr_entry"] * TRAIL_ATR_MULT if p["side"] == "LONG" else cl + p["atr_entry"] * TRAIL_ATR_MULT
@@ -528,19 +530,20 @@ def run_backtest():
                     p["stop"] = max(p["stop"], candidate)
                 else:
                     p["stop"] = min(p["stop"], candidate)
+                update_remaining_risk(p)
 
-            # Time stop applies whether or not TP1 was reached.
+            # Time stop
             hours_held = p["bars_held"] * BASE_MINUTES / 60.0
             if hours_held >= MAX_HOLD_HOURS:
                 close_piece(p, p["qty_remaining"], cl, "TIME_STOP")
                 net = p["realized_pnl"]
                 balance += net
                 trades.append(finalize_trade(p, stamp, "TIME_STOP", net))
+                margin_used = max(0.0, margin_used - p["margin"])
                 del positions[symbol]
                 daily_realized[day_key] += net
                 continue
 
-        # Do not open a new position in this symbol if it is still open.
         if symbol in positions:
             continue
         if daily_realized[day_key] <= -INITIAL_BALANCE * DAILY_LOSS_LIMIT:
@@ -550,17 +553,13 @@ def run_backtest():
             rejected["max_positions"] += 1
             continue
 
-        signal = get_signal(
-            i, base, d["f15"], d["h1"], d["f1"], d["h4"], d["f4"], d["ct1"], d["ct4"]
-        )
+        signal = get_signal(i, base, d["f15"], d["h1"], d["f1"], d["h4"], d["f4"], d["ct1"], d["ct4"])
         if not signal:
             continue
 
-        # Signal is known at candle close; enter at the next candle open only.
         if i + 1 >= len(base["t"]):
             continue
         next_stamp = base["t"][i + 1]
-        # Avoid entering if there is a missing 15m candle.
         if next_stamp - base["t"][i] != BASE_MINUTES * 60:
             rejected["entry_after_gap"] += 1
             continue
@@ -577,7 +576,6 @@ def run_backtest():
 
         equity = balance
         risk_budget = equity * RISK_PER_TRADE
-        # Include estimated round-trip fees/slippage in sizing conservatively.
         unit_cost = risk_distance + entry_fill * (2 * TAKER_FEE_RATE + 2 * SLIPPAGE_RATE)
         qty = risk_budget / unit_cost
         max_notional = equity * MAX_MARGIN_FRACTION * LEVERAGE
@@ -594,11 +592,11 @@ def run_backtest():
         if margin > equity * MAX_MARGIN_FRACTION:
             rejected["margin_cap"] += 1
             continue
+        if margin_used + margin > equity * MAX_TOTAL_MARGIN_FRACTION:
+            rejected["total_margin_cap"] += 1
+            continue
 
-        # Entry fee is allocated to each closed piece inside trade_pnl().
-        # Do not deduct it here as well, otherwise the entry fee would be counted twice.
         entry_fee = fee(qty * entry_fill)
-
         target = entry_fill + TP1_R * risk_distance if side == "LONG" else entry_fill - TP1_R * risk_distance
         positions[symbol] = {
             "symbol": symbol, "side": side, "entry_time": next_stamp,
@@ -610,26 +608,21 @@ def run_backtest():
             "bars_held": 0, "realized_pnl": 0.0,
             "entry_fee": entry_fee, "exit_fills": [],
             "entry_signal_close": signal["signal_close"],
+            "margin": margin,
         }
+        margin_used += margin
 
-        # Track approximate equity at each processed event.
-        unrealized = sum(
-            mark_to_market(p, last_close.get(sym, p["entry_fill"]))
-            for sym, p in positions.items()
-        )
-        equity_now = balance + unrealized
-        peak_equity = max(peak_equity, equity_now)
-        dd = (peak_equity - equity_now) / peak_equity if peak_equity > 0 else 0.0
-        max_dd = max(max_dd, dd)
-        equity_curve.append({"timestamp": stamp, "equity": equity_now})
+    if prev_stamp is not None:
+        snapshot_equity(prev_stamp)
 
-    # Close remaining positions at final available close.
+    # Close remaining positions
     for symbol, p in list(positions.items()):
         price = last_close.get(symbol, p["entry_fill"])
         close_piece(p, p["qty_remaining"], price, "END_OF_DATA")
         net = p["realized_pnl"]
         balance += net
         trades.append(finalize_trade(p, int(time.time()), "END_OF_DATA", net))
+        margin_used = max(0.0, margin_used - p["margin"])
         del positions[symbol]
 
     return build_report(trades, balance, max_dd, rejected, equity_curve, datasets)
@@ -677,8 +670,6 @@ def build_report(trades, final_balance, max_dd, rejected, equity_curve, datasets
         s["net_pnl_usdt"] += t["net_pnl_usdt"]
         s["wins"] += int(t["net_pnl_usdt"] > 0)
 
-    # Closed-trade drawdown: based on realized trade sequence, not intrabar equity.
-    # This intentionally does not claim to measure intratrade mark-to-market drawdown.
     closed_equity = INITIAL_BALANCE
     closed_peak = INITIAL_BALANCE
     closed_dd = 0.0
@@ -689,7 +680,7 @@ def build_report(trades, final_balance, max_dd, rejected, equity_curve, datasets
             closed_dd = max(closed_dd, (closed_peak - closed_equity) / closed_peak)
 
     report = {
-        "version": "7.2",
+        "version": "7.2.1",
         "warning": "Research backtest only. Funding, exchange liquidation, contract specs and order-book fills are not modeled.",
         "config": {
             "symbols": SYMBOLS, "days": DAYS, "base_minutes": BASE_MINUTES,
@@ -711,6 +702,7 @@ def build_report(trades, final_balance, max_dd, rejected, equity_curve, datasets
             "expectancy_usdt_per_trade": round(expectancy, 6),
             "average_win_usdt": round(avg_win, 6),
             "average_loss_usdt": round(avg_loss, 6),
+            "max_mark_to_market_drawdown_pct": round(max_dd * 100.0, 4),
             "max_closed_trade_drawdown_pct": round(closed_dd * 100.0, 4),
             "exit_reasons": dict(reasons),
             "rejected_entries": dict(rejected),
@@ -725,6 +717,7 @@ def build_report(trades, final_balance, max_dd, rejected, equity_curve, datasets
         "trades": trades,
         "equity_curve": equity_curve,
         "data_candles": {s: len(d["base"]["t"]) for s, d in datasets.items()},
+        "resampled_bars": {s: {"h1": len(d["h1"]["t"]), "h4": len(d["h4"]["t"])} for s, d in datasets.items()},
     }
     return report
 
@@ -753,17 +746,15 @@ def main():
     print("BACKTEST RESULTS")
     print("=" * 72)
     for key, value in report["metrics"].items():
-        print(f"{key:30s}: {value}")
+        print(f"{key:34s}: {value}")
     print("\nPer-symbol:")
     for symbol, stats in report["per_symbol"].items():
         print(f"{symbol:10s} | trades={stats['trades']:4d} | "
               f"win={stats['win_rate_pct']:6.2f}% | pnl=${stats['net_pnl_usdt']:.4f}")
     print(f"\nSaved: {OUT_JSON}")
     print(f"Saved: {OUT_CSV}")
-    print("\nBefore interpreting results, verify the symbol names, fee schedule, candle timestamps,")
-    print("and whether this UDF endpoint represents the intended futures contract market.")
+    print("\nVerify fee schedule (BT_FEE=0.0035 for realistic Nobitex) and 15m history depth.")
 
 
 if __name__ == "__main__":
     main()
-
