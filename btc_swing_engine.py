@@ -221,3 +221,23 @@ def latest_ema20(closed_d1):
     if len(c) < 21:
         return None
     return ema(c[-30:] if len(c) >= 30 else c, 20)
+
+def get_btc_daily_regime():
+    """
+    Returns (regime, info) based on last closed daily Close vs EMA200.
+    regime in {'up', 'down', 'neutral'}.
+    """
+    d1, closed = get_btc_swing_data()
+    if not closed or len(closed.get("c", [])) < 205:
+        return "neutral", {}
+    c = closed["c"]
+    e200 = ema(c, 200)
+    if e200 is None:
+        return "neutral", {}
+    cur = c[-1]
+    if cur > e200 * 1.01:
+        return "up", {"ema200": e200, "close": cur}
+    if cur < e200 * 0.98:
+        return "down", {"ema200": e200, "close": cur}
+    return "neutral", {"ema200": e200, "close": cur}
+

@@ -30,6 +30,10 @@ try:
     import btc_swing_engine
 except Exception:
     btc_swing_engine = None
+try:
+    import btc_reversal_engine
+except Exception:
+    btc_reversal_engine = None
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 # Load .env if python-dotenv is installed
@@ -70,6 +74,9 @@ def after_request(response):
     response.headers.add('Access-Control-Allow-Origin', '*')
     response.headers.add('Access-Control-Allow-Headers', 'Content-Type,Authorization')
     response.headers.add('Access-Control-Allow-Methods', 'GET,PUT,POST,DELETE,OPTIONS')
+    response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+    response.headers['Pragma'] = 'no-cache'
+    response.headers['Expires'] = '0'
     return response
 
 # ================= Execution Modes (B12) =================
@@ -168,6 +175,7 @@ class BotState(db.Model):
     entry_atr = db.Column(db.Float, default=0.0)
     swing_tp1 = db.Column(db.Float, default=0.0)
     swing_tp2 = db.Column(db.Float, default=0.0)
+    position_engine = db.Column(db.String(20), default='')
 
 
 class TradeHistory(db.Model):
@@ -230,6 +238,7 @@ def ensure_db_schema():
                     ('entry_atr', 'FLOAT DEFAULT 0.0'),
                     ('swing_tp1', 'FLOAT DEFAULT 0.0'),
                     ('swing_tp2', 'FLOAT DEFAULT 0.0'),
+                    ('position_engine', "VARCHAR(20) DEFAULT ''"),
                 ]:
                     if cols and col_name not in cols:
                         conn.execute(text(f"ALTER TABLE bot_state ADD COLUMN {col_name} {col_type}"))
@@ -1366,6 +1375,7 @@ def btc_swing_step(state):
                 state.entry_atr = 0.0
                 state.swing_tp1 = 0.0
                 state.swing_tp2 = 0.0
+                state.position_engine = ""
                 state.daily_pnl_percent += total_pct
                 if total_pct < 0:
                     state.consecutive_losses += 1
@@ -1420,10 +1430,162 @@ def btc_swing_step(state):
         state.highest_price = entry
         state.partial_pnl_usdt = 0.0
         state.buy_fee_paid = filled * entry * FEE_PERCENT / 100
+        state.position_engine = "btc_swing"
         db.session.commit()
         add_log(f"✅ BTC_SWING OPEN | Entry={round(entry,2)} | SL={round(sl,2)} | TP1={round(setup['tp1'],2)} | TP2={round(setup['tp2'],2)} | ATR={round(setup['atr'],2)}")
         send_bale(f"✅ BTC_SWING LONG باز شد | ورود: {round(entry,2)} | SL: {round(sl,2)} | TP2: {round(setup['tp2'],2)}")
 
+
+
+
+def btc_reversal_step(state):
+    if btc_reversal_engine is None or btc_swing_engine is None:
+        add_log("⚠️ reversal engines not loaded")
+        return
+    symbol = "BTCUSDT"
+    state.active_symbol = symbol
+
+    cur_price = get_current_price(symbol)
+    d1, closed = btc_swing_engine.get_btc_swing_data()
+    if not closed or len(closed.get("c", [])) < 220:
+        return
+    if cur_price <= 0:
+        cur_price = closed["c"][-1]
+
+    if state.in_position:
+        atr_val = state.entry_atr if state.entry_atr and state.entry_atr > 0 else max(cur_price * 0.02, 1e-8)
+        risk = state.swing_tp1 if state.swing_tp1 and state.swing_tp1 > 0 else atr_val * 2.5
+        be_moved = bool(state.partial_tp_hit)
+
+        if cur_price > state.highest_price:
+            state.highest_price = cur_price
+            db.session.commit()
+
+        if not be_moved and cur_price >= state.entry_price + 1.0 * risk:
+            state.partial_tp_hit = True
+            state.stop_loss = max(state.stop_loss, state.entry_price)
+            be_moved = True
+            db.session.commit()
+            add_log(f"🎯 BTC_REVERSAL BE moved at {round(cur_price,2)} → SL={round(state.stop_loss,2)}")
+
+        if be_moved:
+            trail_dist = max(2.5 * atr_val, 0.8 * risk)
+            trail_sl = state.highest_price - trail_dist
+            if trail_sl > state.stop_loss:
+                state.stop_loss = trail_sl
+                db.session.commit()
+
+        exit_reason = None
+        if cur_price <= state.stop_loss:
+            exit_reason = "TRAIL_SL" if be_moved else "SL"
+        elif state.take_profit > 0 and cur_price >= state.take_profit:
+            exit_reason = "TP"
+        elif not be_moved and state.position_open_time > 0:
+            days_held = (time.time() - state.position_open_time) / 86400
+            if days_held >= 60:
+                exit_reason = "TIME_STOP"
+
+        if exit_reason:
+            res_order = execute_nobitex_order("sell", state.position_size, cur_price, symbol_override=symbol, is_close=True)
+            if res_order.get("success"):
+                sold = res_order.get("filled", state.position_size)
+                pnl_rem = sold * (cur_price - state.entry_price) - sold * cur_price * FEE_PERCENT / 100
+                total_pnl = state.partial_pnl_usdt + pnl_rem - state.buy_fee_paid
+                total_pct = total_pnl / (state.position_size_initial * state.entry_price) * 100 if state.position_size_initial > 0 else 0
+                db.session.add(TradeHistory(
+                    symbol=symbol, trade_type="long",
+                    entry_price=state.entry_price, exit_price=cur_price, pnl_percent=total_pct,
+                    date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                    bot_name="EMA", strategy_name="btc_reversal",
+                    is_paper=PAPER_TRADE_MODE
+                ))
+                state.in_position = False
+                state.position_size = 0.0
+                state.position_size_initial = 0.0
+                state.partial_tp_hit = False
+                state.position_open_time = 0.0
+                state.highest_price = 0.0
+                state.partial_pnl_usdt = 0.0
+                state.buy_fee_paid = 0.0
+                state.entry_atr = 0.0
+                state.swing_tp1 = 0.0
+                state.swing_tp2 = 0.0
+                state.position_engine = ""
+                state.daily_pnl_percent += total_pct
+                if total_pct < 0:
+                    state.consecutive_losses += 1
+                    state.last_trade_time = time.time()
+                else:
+                    state.consecutive_losses = 0
+                db.session.commit()
+                add_log(f"🔴 BTC_REVERSAL CLOSE ({exit_reason}) | PnL: {round(total_pct,2)}%")
+                send_bale(f"پوزیشن BTC_REVERSAL بسته شد ({exit_reason}) | PnL: {round(total_pct,2)}%")
+        return
+
+    if time.time() - state.last_trade_time < 86400:
+        return
+
+    setup, reason = btc_reversal_engine.evaluate_reversal_signal(closed)
+    if not setup:
+        return
+
+    entry = cur_price
+    sl = setup["sl"]
+    tp = setup["tp"]
+    risk = entry - sl
+    if risk <= 0:
+        return
+
+    balance = get_account_balance(False)
+    risk_amt = balance * 0.010
+    qty = risk_amt / risk
+    max_notional = balance * 0.60
+    if qty * entry > max_notional:
+        qty = max_notional / entry
+    qty = math.floor(qty * 1e6) / 1e6
+    if qty * entry < MIN_TRADE_USDT:
+        return
+
+    res_order = execute_nobitex_order("buy", qty, entry, symbol_override=symbol)
+    if res_order.get("success") and res_order.get("filled", 0) > DUST:
+        filled = res_order["filled"]
+        state.in_position = True
+        state.position_type = "long"
+        state.entry_price = entry
+        state.stop_loss = sl
+        state.take_profit = tp
+        state.swing_tp1 = risk
+        state.swing_tp2 = 0.0
+        state.entry_atr = setup["atr"]
+        state.position_size = filled
+        state.position_size_initial = filled
+        state.daily_trades_count += 1
+        state.partial_tp_hit = False
+        state.position_open_time = time.time()
+        state.highest_price = entry
+        state.partial_pnl_usdt = 0.0
+        state.buy_fee_paid = filled * entry * FEE_PERCENT / 100
+        state.position_engine = "btc_reversal"
+        db.session.commit()
+        add_log(f"✅ BTC_REVERSAL OPEN | Entry={round(entry,2)} | SL={round(sl,2)} | TP={round(tp,2)} | Risk=${round(risk_amt,2)}")
+        send_bale(f"✅ BTC_REVERSAL LONG باز شد | ورود: {round(entry,2)} | SL: {round(sl,2)} | TP: {round(tp,2)}")
+
+
+def auto_regime_step(state):
+    if btc_swing_engine is None or btc_reversal_engine is None:
+        return
+    if state.in_position:
+        engine = state.position_engine or ""
+        if engine == "btc_swing":
+            btc_swing_step(state)
+        elif engine == "btc_reversal":
+            btc_reversal_step(state)
+        return
+    regime, _ = btc_swing_engine.get_btc_daily_regime()
+    if regime == "up":
+        btc_swing_step(state)
+    elif regime == "down":
+        btc_reversal_step(state)
 
 # ================= Main Bot Loop =================
 def bot_logic_loop():
@@ -1491,6 +1653,14 @@ def bot_logic_loop():
                     last_sync = time.time()
                 if state.active_strategy == "btc_swing":
                     btc_swing_step(state)
+                    time.sleep(30)
+                    continue
+                if state.active_strategy == "btc_reversal":
+                    btc_reversal_step(state)
+                    time.sleep(30)
+                    continue
+                if state.active_strategy == "auto_regime":
+                    auto_regime_step(state)
                     time.sleep(30)
                     continue
                 if state.active_strategy == "movers_hunter" and not state.in_position:
@@ -1979,8 +2149,8 @@ def set_symbol():
         return jsonify({"status": "error", "message": "DB unavailable"}), 500
     if s.in_position:
         return jsonify({"status": "error", "message": "پوزیشن باز است!"}), 400
-    if s.active_strategy == 'btc_swing':
-        return jsonify({"status": "error", "message": "در استراتژی btc_swing فقط BTCUSDT مجاز است"}), 400
+    if s.active_strategy in ('btc_swing', 'btc_reversal', 'auto_regime'):
+        return jsonify({"status": "error", "message": "در استراتژی‌های BTC فقط BTCUSDT مجاز است"}), 400
     d = request.json or {}
     if d.get('symbol'):
         s.active_symbol = normalize_symbol(d['symbol'])
@@ -2238,6 +2408,19 @@ def api_advisor_analyze(symbol):
         return jsonify({"error": str(e)}), 500
 
 
+
+
+@app.route('/')
+def serve_index():
+    return send_from_directory('/root/nobitex-bot', 'index.html')
+
+@app.route('/app.js')
+def serve_appjs():
+    return send_from_directory('/root/nobitex-bot', 'app.js')
+
+@app.route('/style.css')
+def serve_stylecss():
+    return send_from_directory('/root/nobitex-bot', 'style.css')
 
 @app.route('/chart.umd.min.js')
 def serve_chartjs():

@@ -14,6 +14,7 @@ Fixes over v1.0:
 - Cooldown 5 bars after each trade
 """
 
+import os
 import time
 import json
 import requests
@@ -28,7 +29,16 @@ DAYS = 1000
 RES_FETCH = 240
 SYMBOLS = ["BTCUSDT"]
 
-DOWNTREND_TOL = 1.10
+# Environment-configurable parameters
+BE_AT_R = float(os.environ.get("BT_BE_AT_R", "1.0"))
+TRAIL_ATR_MULT = float(os.environ.get("BT_TRAIL_ATR", "2.5"))
+TRAIL_R_MULT = float(os.environ.get("BT_TRAIL_R", "0.8"))
+TP2_R = float(os.environ.get("BT_TP2_R", "4.0"))
+TIME_STOP_BARS = int(os.environ.get("BT_TIME_STOP", "60"))
+MAX_RISK_ATR = float(os.environ.get("BT_MAX_RISK_ATR", "2.5"))
+
+
+DOWNTREND_TOL = 0.98
 NEAR_LOW_PCT = 0.30
 
 CAP_VOL_MULT = 1.4
@@ -41,13 +51,9 @@ CLOSE_HOLD_TOL = 0.02
 
 BOS_VOL_MIN = 0.7
 
-SL_BELOW_CAP_LOW = 0.03
-BE_AT_R = 1.0
+SL_BELOW_CAP_LOW = 0.02
 TRAIL_ACTIVATE_R = 1.5
-TRAIL_ATR = 3.5
-TIME_STOP_BARS = 40
-MAX_RISK_ATR = 4.5
-TP2_R = 4.0
+TRAIL_ATR = 2.5
 COOLDOWN_BARS = 5
 MIN_NOTIONAL = 3.0
 
@@ -162,7 +168,7 @@ def find_capitulation(o, h, l, c, v, i, lookback=CAP_LOOKBACK):
 
 def run():
     print("=" * 70)
-    print(f"🧪 Reversal Hunter v2.0 | {DAYS}d (1D from 4H) | BTC | ${INIT_BAL}")
+    print(f"🧪 Reversal Hunter v2.4 (BE=1.0 default; aggressive BE=1.2 via BT_BE_AT_R=1.2)
     print("=" * 70)
     print("Wyckoff Sell Climax -> Base/Spring -> BOS (range breakout)")
     print(f"Risk={RISK_PCT*100:.1f}% | MaxNotional={MAX_NOTIONAL*100:.0f}% | Fee={FEE_RATE*100:.2f}%")
@@ -217,11 +223,12 @@ def run():
                 p["sl"] = max(p["sl"], p["entry"])
 
             if not closed and p["be_moved"]:
-                trail_sl = p["high"] - TRAIL_ATR * p["atr_entry"]
+                trail_dist = max(TRAIL_ATR_MULT * p["atr_entry"], TRAIL_R_MULT * p["risk"])
+                trail_sl = p["high"] - trail_dist
                 if trail_sl > p["sl"]:
                     p["sl"] = trail_sl
 
-            if not closed and p["held"] >= TIME_STOP_BARS:
+            if not closed and not p["be_moved"] and p["held"] >= TIME_STOP_BARS:
                 fill = c[i] * (1 - SLIPPAGE)
                 closed = True
                 reason = "TIME_STOP"
@@ -249,7 +256,11 @@ def run():
             continue
 
         e200 = ema(c[:i + 1], 200)
-        if not e200:
+        e50 = ema(c[:i + 1], 50)
+        if not e200 or not e50:
+            continue
+        if e50 > e200:
+            reject["ema50_above_200"] += 1
             continue
         if c[i] > e200 * DOWNTREND_TOL:
             reject["not_downtrend"] += 1
