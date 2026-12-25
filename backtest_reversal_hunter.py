@@ -1,40 +1,17 @@
 """
-backtest_reversal_hunter.py — BTC Reversal Hunter (v1.0)
+backtest_reversal_hunter.py — BTC Reversal Hunter (v2.0)
 ========================================================
-Multi-day bottom process based on Wyckoff accumulation + Market Structure Shift.
+Wyckoff accumulation + Market Structure Shift, relaxed & bug-fixed.
 
-The core insight from professional traders:
-  "Bottoms are a PROCESS, not an EVENT"
-
-Entry process (all on closed daily bars):
-  STAGE 1 — CONTEXT:
-    - Price below EMA200 * 1.05 (in downtrend, 5% tolerance)
-    - Within 20% of 60-day low (deep pullback, near bottom zone)
-
-  STAGE 2 — CAPITULATION (within last 15 days):
-    - At least one bar with: volume >= 1.8x avg AND red body >= 2% of close
-    - Record: cap_low, cap_high, cap_idx
-
-  STAGE 3 — BASE (after capitulation):
-    - At least 2 bars since capitulation
-    - No new low below cap_low * 0.98 (price held)
-    - Volume in recent bars declining (selling exhaustion)
-
-  STAGE 4 — BREAK OF STRUCTURE (entry trigger):
-    - Close > cap_high (breaks above capitulation high)
-    - Close > EMA10 (short-term momentum shift)
-    - Volume on BOS bar >= 0.7x avg20 (loose confirmation)
-
-Exit:
-  - SL: below cap_low * 0.98 (2% below capitulation low)
-  - BE at +1R
-  - TP: EMA50 (mean reversion target) or 2R (whichever is closer)
-  - Time stop: 30 days
-
-Sizing:
-  - Risk: 1.0% of equity
-  - Max notional: 60% of equity
-  - BTC only, single position at a time
+Fixes over v1.0:
+- Volume-decline bug fixed (was checking BOS bar itself)
+- Capitulation lookback 15 -> 45 days
+- BOS trigger uses base-range high (not panic wick)
+- Spring allowed: wick up to 6% below cap_low, but close must hold
+- Relaxed thresholds (vol 1.4x, body 1.2%, near-low 30%, EMA200 tol 10%)
+- Min notional $3 (paper-friendly)
+- Trailing stop after 1.5R to let winners run (TP2 = 4R)
+- Cooldown 5 bars after each trade
 """
 
 import time
@@ -51,27 +28,28 @@ DAYS = 1000
 RES_FETCH = 240
 SYMBOLS = ["BTCUSDT"]
 
-# Context
-DOWNTREND_TOL = 1.05
-NEAR_LOW_PCT = 0.20
+DOWNTREND_TOL = 1.10
+NEAR_LOW_PCT = 0.30
 
-# Capitulation
-CAP_VOL_MULT = 1.8
-CAP_MIN_BODY_PCT = 0.02
-CAP_LOOKBACK = 15
+CAP_VOL_MULT = 1.4
+CAP_MIN_BODY_PCT = 0.012
+CAP_LOOKBACK = 45
 
-# Base
 BASE_MIN_BARS = 2
-BASE_TOL = 0.02
+SPRING_TOL = 0.06
+CLOSE_HOLD_TOL = 0.02
 
-# Confirmation
 BOS_VOL_MIN = 0.7
 
-# Exit
-SL_BELOW_CAP_LOW = 0.02
+SL_BELOW_CAP_LOW = 0.03
 BE_AT_R = 1.0
-TIME_STOP_BARS = 30
-MAX_RISK_ATR = 3.5
+TRAIL_ACTIVATE_R = 1.5
+TRAIL_ATR = 3.5
+TIME_STOP_BARS = 40
+MAX_RISK_ATR = 4.5
+TP2_R = 4.0
+COOLDOWN_BARS = 5
+MIN_NOTIONAL = 3.0
 
 
 def fetch_4h(sym, res=240, days=1000):
@@ -184,9 +162,9 @@ def find_capitulation(o, h, l, c, v, i, lookback=CAP_LOOKBACK):
 
 def run():
     print("=" * 70)
-    print(f"🧪 Reversal Hunter v1.0 | {DAYS}d (1D from 4H) | BTC | ${INIT_BAL}")
+    print(f"🧪 Reversal Hunter v2.0 | {DAYS}d (1D from 4H) | BTC | ${INIT_BAL}")
     print("=" * 70)
-    print("Based on: Wyckoff Sell Climax -> Base -> BOS (Sign of Strength)")
+    print("Wyckoff Sell Climax -> Base/Spring -> BOS (range breakout)")
     print(f"Risk={RISK_PCT*100:.1f}% | MaxNotional={MAX_NOTIONAL*100:.0f}% | Fee={FEE_RATE*100:.2f}%")
     print("=" * 70)
 
@@ -209,34 +187,40 @@ def run():
     max_dd = 0.0
     start_i = 210
     used_caps = set()
+    cooldown_until = 0
 
     for i in range(start_i, n - 1):
-        # ============== MANAGE OPEN POSITION ==============
+        if i < cooldown_until and pos is None:
+            continue
+
         if pos:
             p = pos
             p["held"] += 1
+            if h[i] > p["high"]:
+                p["high"] = h[i]
             closed = False
             reason = ""
             fill = 0.0
 
-            # SL first
             if l[i] <= p["sl"]:
                 fill = (o[i] if o[i] < p["sl"] else p["sl"]) * (1 - SLIPPAGE)
                 closed = True
-                reason = "SL"
+                reason = "TRAIL_SL" if p["be_moved"] else "SL"
 
-            # TP
             if not closed and h[i] >= p["tp"]:
                 fill = p["tp"] * (1 - SLIPPAGE)
                 closed = True
                 reason = "TP"
 
-            # BE at +1R
             if not closed and not p["be_moved"] and h[i] >= p["entry"] + BE_AT_R * p["risk"]:
                 p["be_moved"] = True
                 p["sl"] = max(p["sl"], p["entry"])
 
-            # Time stop
+            if not closed and p["be_moved"]:
+                trail_sl = p["high"] - TRAIL_ATR * p["atr_entry"]
+                if trail_sl > p["sl"]:
+                    p["sl"] = trail_sl
+
             if not closed and p["held"] >= TIME_STOP_BARS:
                 fill = c[i] * (1 - SLIPPAGE)
                 closed = True
@@ -260,11 +244,10 @@ def run():
                 peak = max(peak, balance)
                 dd = (peak - balance) / peak * 100 if peak > 0 else 0
                 max_dd = max(max_dd, dd)
+                cooldown_until = i + COOLDOWN_BARS
                 pos = None
             continue
 
-        # ============== SCAN FOR ENTRY ==============
-        # STAGE 1: Context
         e200 = ema(c[:i + 1], 200)
         if not e200:
             continue
@@ -278,7 +261,6 @@ def run():
             reject["not_near_low"] += 1
             continue
 
-        # STAGE 2: Capitulation
         cap = find_capitulation(o, h, l, c, v, i)
         if not cap:
             reject["no_capitulation"] += 1
@@ -287,64 +269,66 @@ def run():
             reject["cap_already_used"] += 1
             continue
 
-        # STAGE 3: Base (at least 2 bars since, no new low, volume declining)
         bars_since = i - cap["idx"]
         if bars_since < BASE_MIN_BARS:
             reject["too_soon"] += 1
             continue
-        if any(l[j] < cap["low"] * (1 - BASE_TOL) for j in range(cap["idx"] + 1, i + 1)):
-            reject["base_broken"] += 1
-            continue
-        # Volume declining (selling exhaustion)
-        recent_vol = sum(v[i - 2:i + 1]) / 3
-        cap_vol = v[cap["idx"]]
-        if recent_vol > cap_vol * 0.7:
-            reject["vol_not_declining"] += 1
-            continue
 
-        # STAGE 4: Break of Structure
-        if c[i] <= cap["high"]:
+        base_slice_l = l[cap["idx"] + 1:i + 1]
+        base_slice_c = c[cap["idx"] + 1:i + 1]
+        if base_slice_l:
+            if min(base_slice_l) < cap["low"] * (1 - SPRING_TOL):
+                reject["base_broken"] += 1
+                continue
+            if min(base_slice_c) < cap["low"] * (1 - CLOSE_HOLD_TOL):
+                reject["close_broke_cap_low"] += 1
+                continue
+
+        # FIX: volume decline check on bars BEFORE BOS bar (excludes i)
+        between_slice = v[cap["idx"] + 1:i]
+        if between_slice:
+            avg_between = sum(between_slice) / len(between_slice)
+            if avg_between > v[cap["idx"]] * 0.8:
+                reject["vol_not_declining"] += 1
+                continue
+
+        # BOS on base-range high (not panic wick)
+        base_highs = h[cap["idx"] + 1:i]
+        if not base_highs:
+            continue
+        base_high = max(base_highs)
+        bos_level = min(cap["high"], base_high)
+        if c[i] <= bos_level:
             reject["no_bos"] += 1
             continue
 
-        # Momentum confirm
         e10 = ema(c[:i + 1], 10)
         if not e10 or c[i] <= e10:
             reject["below_ema10"] += 1
             continue
 
-        # BOS volume (loose)
         avg_v20 = sum(v[max(0, i - 20):i]) / min(20, i)
         if avg_v20 <= 0 or v[i] < avg_v20 * BOS_VOL_MIN:
             reject["bos_vol_low"] += 1
             continue
 
-        # Entry
         entry = o[i + 1] * (1 + SLIPPAGE)
         sl = cap["low"] * (1 - SL_BELOW_CAP_LOW)
         if entry <= sl:
             continue
         risk = entry - sl
 
-        # Anti-chase: cap SL at 3.5 ATR
         a = atr(h[:i + 1], l[:i + 1], c[:i + 1], 14)
         if a and risk > MAX_RISK_ATR * a:
             reject["sl_too_wide"] += 1
             continue
 
-        # TP: EMA50 or 2R (whichever is closer)
-        e50 = ema(c[:i + 1], 50)
-        tp_2r = entry + 2.0 * risk
-        if e50 and e50 > entry:
-            tp = min(e50, tp_2r) if e50 > entry + 1.0 * risk else tp_2r
-        else:
-            tp = tp_2r
+        tp = entry + TP2_R * risk
         reward = tp - entry
         if reward < 1.2 * risk:
             reject["rr_low"] += 1
             continue
 
-        # Sizing
         risk_amt = balance * RISK_PCT
         qty = risk_amt / risk
         max_n = balance * MAX_NOTIONAL
@@ -355,7 +339,7 @@ def run():
         if cost > balance:
             qty = balance * 0.98 / (entry * (1 + FEE_RATE))
             cost = qty * entry * (1 + FEE_RATE)
-        if qty * entry < 5.0:
+        if qty * entry < MIN_NOTIONAL:
             reject["min_notional"] += 1
             continue
 
@@ -364,6 +348,7 @@ def run():
         pos = {
             "entry": entry, "sl": sl, "tp": tp, "risk": risk,
             "qty": qty, "cost": cost, "be_moved": False,
+            "high": entry, "atr_entry": a if a else entry * 0.02,
             "held": 0, "entry_i": i,
         }
 
@@ -384,7 +369,6 @@ def run():
         })
         balance += pnl
 
-    # ============== REPORT ==============
     print("\n📊 SUMMARY")
     if not trades:
         print("⚠️ No trades")
@@ -397,11 +381,12 @@ def run():
     wr = len(wins) / len(trades) * 100
     gp = sum(t["pnl"] for t in wins)
     gl = abs(sum(t["pnl"] for t in losses))
-    pf = gp / gl if gl > 0 else 0
+    pf = gp / gl if gl > 0 else (float("inf") if gp > 0 else 0)
     exp = sum(t["pct"] for t in trades) / len(trades)
 
     print(f"Trades: {len(trades)} | Wins: {len(wins)} | Losses: {len(losses)} | WR: {wr:.1f}%")
-    print(f"PF: {pf:.2f} | Exp: {exp:+.2f}% | AvgWin: ${gp/len(wins) if wins else 0:.2f} | AvgLoss: ${gl/len(losses) if losses else 0:.2f}")
+    pf_str = f"{pf:.2f}" if pf != float("inf") else "inf"
+    print(f"PF: {pf_str} | Exp: {exp:+.2f}% | AvgWin: ${gp/len(wins) if wins else 0:.2f} | AvgLoss: ${gl/len(losses) if losses else 0:.2f}")
     print(f"Final Balance: ${balance:.2f} | Return: {(balance - INIT_BAL) / INIT_BAL * 100:+.2f}% | MaxDD: {max_dd:.2f}%")
 
     bh = (c[-1] - c[start_i]) / c[start_i] * 100
