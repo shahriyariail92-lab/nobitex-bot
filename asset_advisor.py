@@ -698,25 +698,46 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
                   "highs": o["h"][-chart_n:], "lows": o["l"][-chart_n:], "closes": o["c"][-chart_n:]}
     }
 
-def calc_position_sizing(entry, sl, equity, risk_pct=1.0, fee_pct=0.35):
-    """Calculate position size, margin, fees, and expected outcome."""
+def calc_position_sizing(entry, sl, equity, risk_pct=1.0, fee_pct=0.35, max_notional_pct=95.0):
+    """Calculate position size, margin, fees, and expected outcome.
+    Capped at max_notional_pct of equity (spot-safe by default).
+    """
     if not entry or not sl or entry <= 0 or equity <= 0:
         return None
     sl_dist = abs(entry - sl)
     if sl_dist <= 0:
         return None
     risk_amount = equity * (risk_pct / 100.0)
-    qty = risk_amount / sl_dist
-    notional = qty * entry
+    qty_raw = risk_amount / sl_dist
+    notional_raw = qty_raw * entry
+
+    # Cap at spot-safe maximum
+    max_notional = equity * (max_notional_pct / 100.0)
+    capped = notional_raw > max_notional
+    if capped:
+        qty = max_notional / entry
+        notional = max_notional
+        actual_risk = qty * sl_dist
+        warn = f"SL بسیار نزدیک است ({round(sl_dist/entry*100,2)}%): حجم به سقف اسپات ({max_notional_pct}%) محدود شد"
+    else:
+        qty = qty_raw
+        notional = notional_raw
+        actual_risk = risk_amount
+        warn = None
+
     fee_entry = notional * fee_pct / 100.0
     fee_exit = notional * fee_pct / 100.0
     return {
         "equity": round(equity, 2),
         "risk_pct": risk_pct,
-        "risk_amount": round(risk_amount, 4),
+        "risk_amount_target": round(risk_amount, 4),
+        "risk_amount_actual": round(actual_risk, 4),
+        "capped_by_spot": capped,
+        "warning": warn,
         "sl_distance_pct": round(sl_dist / entry * 100, 2),
         "qty": round(qty, 8),
         "notional": round(notional, 2),
+        "notional_pct_of_equity": round(notional / equity * 100, 1),
         "margin_spot_1x": round(notional, 2),
         "margin_2x": round(notional / 2, 2),
         "margin_5x": round(notional / 5, 2),
