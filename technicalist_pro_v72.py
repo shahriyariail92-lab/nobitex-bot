@@ -29,8 +29,8 @@ SYMBOLS = [
         "BTCUSDT,ETHUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,DOTUSDT,LINKUSDT,TRXUSDT"
     ).split(",") if s.strip()
 ]
-DAYS = int(os.environ.get("BT_DAYS", "120"))          # 15m depth: 120d safe, 240d may hit API limits
-BASE_MINUTES = 15
+DAYS = int(os.environ.get("BT_DAYS", "300"))          # 15m depth: 120d safe, 240d may hit API limits
+BASE_MINUTES = 60
 INITIAL_BALANCE = 51.48
 
 # Risk / portfolio
@@ -41,7 +41,7 @@ MAX_OPEN_POSITIONS = 3
 MAX_TOTAL_OPEN_RISK = 0.02
 MAX_TOTAL_MARGIN_FRACTION = 0.60  # across all open positions
 DAILY_LOSS_LIMIT = 0.03
-MAX_HOLD_HOURS = 24
+MAX_HOLD_HOURS = int(os.environ.get("BT_MAX_HOLD_HOURS", "24"))
 
 # Costs (override via env; Nobitex spot/margin fee is ~0.35% per side)
 TAKER_FEE_RATE = float(os.environ.get("BT_FEE", "0.001"))
@@ -56,10 +56,10 @@ ATR_MIN_PCT = 0.10
 ATR_MAX_PCT = 5.0
 INITIAL_STOP_ATR = 1.8
 TP1_R = 1.5
-TP1_CLOSE_FRACTION = 0.50
+TP1_CLOSE_FRACTION = float(os.environ.get("BT_TP1_CLOSE", "0.5"))
 BE_ATR_BUFFER = 0.10
-TRAIL_ACTIVATE_R = 1.5
-TRAIL_ATR_MULT = 2.0
+TRAIL_ACTIVATE_R = float(os.environ.get("BT_TRAIL_ACTIVATE_R", "1.5"))
+TRAIL_ATR_MULT = float(os.environ.get("BT_TRAIL_ATR", "2.0"))
 
 # Data
 API_URL = "https://apiv2.nobitex.ir/market/udf/history"
@@ -389,22 +389,35 @@ def update_remaining_risk(p):
 
 # ------------------------- BACKTEST -------------------------
 def prepare_symbol(symbol):
-    log.info("Downloading %s (%dm, %dd)...", symbol, BASE_MINUTES, DAYS)
+    log.info("Downloading %s (1H base, %dd)...", symbol, DAYS)
     base = fetch_history(symbol, BASE_MINUTES, DAYS)
     if len(base["t"]) < 300:
-        log.warning("%s insufficient candles: %d", symbol, len(base["t"]))
+        log.warning("%s insufficient 1H candles: %d", symbol, len(base["t"]))
         return None
-    h1 = resample_ohlcv(base, 60)
-    h4 = resample_ohlcv(base, 240)
+
+    # Resample 1H base to 4H (mid TF) and 1D (macro TF)
+    h1 = resample_ohlcv(base, 240)
+    h4 = resample_ohlcv(base, 1440)
+
     if len(h4["close"]) < WARMUP_4H_BARS:
-        log.warning("%s insufficient 4H warmup bars: %d (need %d)", symbol, len(h4["close"]), WARMUP_4H_BARS)
+        log.warning("%s insufficient 1D warmup bars: %d (need %d)", symbol, len(h4["close"]), WARMUP_4H_BARS)
         return None
+
+    if len(h1["close"]) < 60:
+        log.warning("%s insufficient 4H bars: %d", symbol, len(h1["close"]))
+        return None
+
+    # Convert OPEN -> CLOSE timestamps for higher TFs
+    ct1 = [x + 240 * 60 for x in h1["t"]]
+    ct4 = [x + 1440 * 60 for x in h4["t"]]
+
     return {
         "base": base, "f15": add_features(base),
         "h1": h1, "f1": add_features(h1),
         "h4": h4, "f4": add_features(h4),
-        "ct1": h1["t"], "ct4": h4["t"],
+        "ct1": ct1, "ct4": ct4,
     }
+
 
 
 def run_backtest():
@@ -503,8 +516,10 @@ def run_backtest():
 
             # TP1
             if not p["tp1_done"] and target_hit(p["side"], lo, hi, p["tp1"]):
-                qty_part = min(p["qty_initial"] * TP1_CLOSE_FRACTION, p["qty_remaining"])
-                close_piece(p, qty_part, p["tp1"], "TP1")
+                if TP1_CLOSE_FRACTION > 0:
+                    qty_part = min(p["qty_initial"] * TP1_CLOSE_FRACTION, p["qty_remaining"])
+                    if qty_part > 0:
+                        close_piece(p, qty_part, p["tp1"], "TP1")
                 p["tp1_done"] = True
                 if p["side"] == "LONG":
                     p["stop"] = max(p["stop"], p["entry_fill"] + BE_ATR_BUFFER * p["atr_entry"])
@@ -753,7 +768,7 @@ def main():
               f"win={stats['win_rate_pct']:6.2f}% | pnl=${stats['net_pnl_usdt']:.4f}")
     print(f"\nSaved: {OUT_JSON}")
     print(f"Saved: {OUT_CSV}")
-    print("\nVerify fee schedule (BT_FEE=0.0035 for realistic Nobitex) and 15m history depth.")
+    print("\n1H base + 4H/1D higher TF. Verify fee schedule (BT_FEE=0.0035 for realistic Nobitex).")
 
 
 if __name__ == "__main__":

@@ -38,8 +38,8 @@ DAYS = 1000
 RES_FETCH = 240
 SYMBOLS = ["BTCUSDT"]
 
-RSI_OVERSOLD = 30.0
-BB_LOW_PCT = 5.0
+RSI_OVERSOLD = 35.0
+BB_LOW_PCT = 10.0
 VOL_SPIKE = 1.5
 ATR_MIN_PCT = 2.0
 ATR_MAX_PCT = 8.0
@@ -278,6 +278,11 @@ def run():
         if not bullish_reversal(o[i], h[i], l[i], c[i], o[i - 1], c[i - 1]):
             reject["no_reversal"] += 1
             continue
+        e5 = ema(c[:i + 1], 5)
+        confirm_close = c[i] > h[i - 1] or (e5 is not None and c[i] > e5)
+        if not confirm_close:
+            reject["no_close_confirm"] += 1
+            continue
 
         # 4) Volume spike (capitulation proxy)
         avg_v = sum(v[max(0, i - 20):i]) / min(20, i)
@@ -322,7 +327,7 @@ def run():
         if cost > balance:
             qty = balance * 0.98 / (entry * (1 + FEE_RATE))
             cost = qty * entry * (1 + FEE_RATE)
-        if qty * entry < 5.0:
+        if qty * entry < 3.0:
             reject["min_notional"] += 1
             continue
 
