@@ -201,6 +201,18 @@ class GridState(db.Model):
     logs = db.Column(db.Text, default="[Grid] Ready.")
 
 
+
+
+class PriceAlert(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    symbol = db.Column(db.String(20), default="BTCUSDT")
+    alert_type = db.Column(db.String(30), default="breakout")
+    threshold = db.Column(db.Float, default=0.0)
+    is_active = db.Column(db.Boolean, default=False)
+    last_triggered = db.Column(db.Float, default=0.0)
+    cooldown_sec = db.Column(db.Integer, default=1800)
+
+
 class ArbBotState(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     is_active = db.Column(db.Boolean, default=False)
@@ -253,6 +265,13 @@ def ensure_db_schema():
                         conn.commit()
             except Exception as e:
                 print(f"⚠️ trade_history migration: {e}", flush=True)
+            try:
+                pa_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(price_alert)")).fetchall()]
+                if not pa_cols:
+                    conn.execute(text("CREATE TABLE IF NOT EXISTS price_alert (id INTEGER PRIMARY KEY, symbol VARCHAR(20), alert_type VARCHAR(30), threshold FLOAT, is_active BOOLEAN, last_triggered FLOAT, cooldown_sec INTEGER)"))
+                    conn.commit()
+            except Exception as e:
+                print(f"⚠️ price_alert migration: {e}", flush=True)
     except Exception as e:
         print(f"Schema migration fatal: {e}", flush=True)
 
@@ -2403,7 +2422,21 @@ def api_advisor_analyze(symbol):
     try:
         entry = request.args.get('entry', type=float)
         tf = request.args.get('tf', '1h')
-        return jsonify(advisor_analyze(normalize_symbol(symbol), entry_price=entry, tf_key=tf))
+        equity = request.args.get('equity', type=float)
+        if not equity or equity <= 0:
+            equity = get_account_balance(False)
+        result = advisor_analyze(normalize_symbol(symbol), entry_price=entry, tf_key=tf)
+        try:
+            if isinstance(result, dict) and "error" not in result:
+                cur = result.get("current_price")
+                sl = result.get("levels", {}).get("sl")
+                if cur and sl:
+                    from asset_advisor import calc_position_sizing
+                    result["position_sizing_1pct"] = calc_position_sizing(cur, sl, equity, 1.0)
+                    result["position_sizing_2pct"] = calc_position_sizing(cur, sl, equity, 2.0)
+        except Exception as _e:
+            print(f"pos_sizing error: {_e}", flush=True)
+        return jsonify(result)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -2425,6 +2458,122 @@ def serve_stylecss():
 @app.route('/chart.umd.min.js')
 def serve_chartjs():
     return send_from_directory('/root/nobitex-bot', 'chart.umd.min.js')
+
+
+
+def check_alerts(state):
+    try:
+        alerts = PriceAlert.query.filter_by(is_active=True).all()
+        if not alerts:
+            return
+        cur = get_current_price("BTCUSDT")
+        if cur <= 0:
+            return
+        for alert in alerts:
+            now = time.time()
+            if now - alert.last_triggered < alert.cooldown_sec:
+                continue
+            triggered = False
+            msg = ""
+            if alert.alert_type == "sl_near" and state.in_position and state.stop_loss > 0:
+                if cur <= state.stop_loss * 1.02:
+                    triggered = True
+                    msg = f"⚠️ نزدیک SL: قیمت {round(cur,2)} | SL {round(state.stop_loss,2)}"
+            elif alert.alert_type == "tp_near" and state.in_position and state.take_profit > 0:
+                if cur >= state.take_profit * 0.98:
+                    triggered = True
+                    msg = f"🎯 نزدیک TP: قیمت {round(cur,2)} | TP {round(state.take_profit,2)}"
+            elif alert.alert_type == "breakout" and alert.threshold > 0 and cur > alert.threshold:
+                triggered = True
+                msg = f"🔔 شکست {round(alert.threshold,2)}: قیمت {round(cur,2)}"
+            elif alert.alert_type == "breakdown" and alert.threshold > 0 and cur < alert.threshold:
+                triggered = True
+                msg = f"🔻 شکست نزولی {round(alert.threshold,2)}: قیمت {round(cur,2)}"
+            if triggered:
+                send_bale(msg)
+                alert.last_triggered = now
+                db.session.commit()
+    except Exception as e:
+        print(f"alert err: {e}", flush=True)
+
+
+def alert_loop():
+    time.sleep(15)
+    while True:
+        try:
+            with app.app_context():
+                st = get_state()
+                if st and st.is_active:
+                    check_alerts(st)
+        except Exception as e:
+            print(f"alert_loop err: {e}", flush=True)
+        time.sleep(30)
+
+
+@app.route('/alerts/list', methods=['GET'])
+def alerts_list():
+    try:
+        return jsonify([{
+            "id": a.id, "symbol": a.symbol, "type": a.alert_type,
+            "threshold": a.threshold, "active": a.is_active,
+            "last_triggered": a.last_triggered,
+        } for a in PriceAlert.query.all()])
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/alerts/add', methods=['POST'])
+def alerts_add():
+    try:
+        d = request.json or {}
+        a = PriceAlert(
+            symbol=normalize_symbol(d.get("symbol", "BTCUSDT")),
+            alert_type=d.get("type", "breakout"),
+            threshold=float(d.get("threshold", 0)),
+            is_active=True,
+            cooldown_sec=int(d.get("cooldown", 1800)),
+        )
+        db.session.add(a)
+        db.session.commit()
+        return jsonify({"status": "success", "id": a.id})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/alerts/toggle/<int:aid>', methods=['POST'])
+def alerts_toggle(aid):
+    try:
+        a = PriceAlert.query.get(aid)
+        if not a:
+            return jsonify({"error": "not found"}), 404
+        a.is_active = not a.is_active
+        db.session.commit()
+        return jsonify({"status": "success", "active": a.is_active})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/alerts/delete/<int:aid>', methods=['POST'])
+def alerts_delete(aid):
+    try:
+        a = PriceAlert.query.get(aid)
+        if not a:
+            return jsonify({"error": "not found"}), 404
+        db.session.delete(a)
+        db.session.commit()
+        return jsonify({"status": "success"})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/files/<filename>')
+def files_download(filename):
+    ALLOWED = ('app.py', 'app.js', 'signals_engine.py', 'asset_advisor.py',
+               'btc_swing_engine.py', 'btc_reversal_engine.py',
+               'index.html', 'style.css', 'chart.umd.min.js')
+    if filename not in ALLOWED:
+        return jsonify({"error": "not allowed"}), 403
+    return send_from_directory('/root/nobitex-bot', filename, as_attachment=True)
 
 # ================= Bootstrap =================
 threads_lock = threading.Lock()
@@ -2451,7 +2600,7 @@ def init_background_threads():
                 if canceled > 0:
                     print(f"🧹 Startup: {canceled} orders canceled.", flush=True)
             get_wallet_summary(force_update=True)
-        for fn in (start_ws, bot_logic_loop, grid_logic_loop, arb_bot_logic_loop, pump_dump_auto_loop):
+        for fn in (start_ws, bot_logic_loop, grid_logic_loop, arb_bot_logic_loop, pump_dump_auto_loop, alert_loop):
             threading.Thread(target=fn, daemon=True).start()
         threads_started = True
 

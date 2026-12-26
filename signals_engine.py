@@ -185,10 +185,11 @@ def analyze_signal(symbol, tf_key="1h"):
         if rsi_v > 50: bull += 5; rb.append(f"RSI بالای 50 ({rsi_v:.1f})")
         else: bear += 5; rr.append(f"RSI زیر 50 ({rsi_v:.1f})")
 
-    if macd_line > macd_signal and macd_line > 0: bull += 15; rb.append("MACD صعودی و مثبت")
-    elif macd_line > macd_signal: bull += 8; rb.append("کراس MACD صعودی")
-    elif macd_line < macd_signal and macd_line < 0: bear += 15; rr.append("MACD نزولی و منفی")
-    else: bear += 8; rr.append("کراس MACD نزولی")
+    if len(c) >= 26 and (macd_line != 0 or macd_signal != 0):
+        if macd_line > macd_signal and macd_line > 0: bull += 15; rb.append("MACD صعودی و مثبت")
+        elif macd_line > macd_signal: bull += 8; rb.append("کراس MACD صعودی")
+        elif macd_line < macd_signal and macd_line < 0: bear += 15; rr.append("MACD نزولی و منفی")
+        else: bear += 8; rr.append("کراس MACD نزولی")
 
     if st == 1: bull += 15; rb.append("Supertrend صعودی")
     elif st == -1: bear += 15; rr.append("Supertrend نزولی")

@@ -651,7 +651,44 @@ function renderAdvisorModal(d) {
         <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;"><span>هدف دوم (TP2):</span><span style="color:#10B981; font-weight:bold;">$${fmt(d.levels.tp2)}</span></div>
         <div style="display:flex; justify-content:space-between; font-size:13px;"><span>هدف سوم (TP3):</span><span style="color:#10B981; font-weight:bold;">$${fmt(d.levels.tp3)}</span></div>
     </div>`;
-    if (d.patterns && d.patterns.length) {
+        // 🆕 R:R + Position Sizing
+    const rr_raw = d.levels?.risk_reward_raw || 0;
+    const rr_net = d.levels?.risk_reward_net || 0;
+    const sl_v = d.levels?.sl || 0;
+    const cur_v = d.current_price || 0;
+    if (rr_raw > 0 && sl_v > 0) {
+        const riskPct = Math.abs((cur_v - sl_v) / cur_v * 100);
+        const ps1 = d.position_sizing_1pct;
+        const ps2 = d.position_sizing_2pct;
+        html += `<div class="glass-card" style="border-right:3px solid #10B981;">
+            <div style="font-size:12px; color:#10B981; margin-bottom:10px;">📐 نسبت ریسک/ریوارد و حجم پیشنهادی</div>
+            <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;">
+                <span>R:R خام (TP1):</span>
+                <span style="color:#10B981; font-weight:bold;">1 : ${rr_raw.toFixed(2)}</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;">
+                <span>R:R پس از کارمزد:</span>
+                <span style="color:${rr_net >= 1.2 ? '#10B981' : '#F59E0B'}; font-weight:bold;">1 : ${rr_net.toFixed(2)}</span>
+            </div>
+            <div style="font-size:11px; color:#94A3B8; margin:8px 0; border-top:1px solid #334155; padding-top:8px;">
+                فاصله تا SL: <b>${riskPct.toFixed(2)}%</b>
+            </div>`;
+        if (ps1) {
+            html += `<div style="font-size:11px; color:#CBD5E1; line-height:1.9;">
+                <div>📊 <b>با ریسک ۱٪</b> (${fmt(ps1.risk_amount)}$):</div>
+                <div>حجم: <b>${Number(ps1.qty).toFixed(8)}</b> | ارزش: <b>$${fmt(ps1.notional)}</b></div>
+                <div>کارمزد ورود+خروج: <b>$${fmt(ps1.total_fees_rt)}</b></div>
+            </div>`;
+        }
+        if (ps2) {
+            html += `<div style="font-size:11px; color:#CBD5E1; line-height:1.9; margin-top:6px; padding-top:6px; border-top:1px dashed #334155;">
+                <div>📊 <b>با ریسک ۲٪</b> (${fmt(ps2.risk_amount)}$):</div>
+                <div>حجم: <b>${Number(ps2.qty).toFixed(8)}</b> | ارزش: <b>$${fmt(ps2.notional)}</b></div>
+            </div>`;
+        }
+        html += `</div>`;
+    }
+if (d.patterns && d.patterns.length) {
         html += `<div class="glass-card" style="border-right:3px solid #8B5CF6;"><div style="font-size:12px; color:#8B5CF6; margin-bottom:10px;"><i class="fas fa-shapes"></i> الگوهای شناسایی‌شده</div>`;
         d.patterns.forEach(p => {
             const p_color = p.type === 'bullish' ? '#10B981' : p.type === 'bearish' ? '#EF4444' : '#F59E0B';

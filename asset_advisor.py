@@ -697,3 +697,31 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
         "chart": {"times": o["t"][-chart_n:], "opens": o["o"][-chart_n:],
                   "highs": o["h"][-chart_n:], "lows": o["l"][-chart_n:], "closes": o["c"][-chart_n:]}
     }
+
+def calc_position_sizing(entry, sl, equity, risk_pct=1.0, fee_pct=0.35):
+    """Calculate position size, margin, fees, and expected outcome."""
+    if not entry or not sl or entry <= 0 or equity <= 0:
+        return None
+    sl_dist = abs(entry - sl)
+    if sl_dist <= 0:
+        return None
+    risk_amount = equity * (risk_pct / 100.0)
+    qty = risk_amount / sl_dist
+    notional = qty * entry
+    fee_entry = notional * fee_pct / 100.0
+    fee_exit = notional * fee_pct / 100.0
+    return {
+        "equity": round(equity, 2),
+        "risk_pct": risk_pct,
+        "risk_amount": round(risk_amount, 4),
+        "sl_distance_pct": round(sl_dist / entry * 100, 2),
+        "qty": round(qty, 8),
+        "notional": round(notional, 2),
+        "margin_spot_1x": round(notional, 2),
+        "margin_2x": round(notional / 2, 2),
+        "margin_5x": round(notional / 5, 2),
+        "fee_entry": round(fee_entry, 4),
+        "fee_exit": round(fee_exit, 4),
+        "total_fees_rt": round(fee_entry + fee_exit, 4),
+    }
+
