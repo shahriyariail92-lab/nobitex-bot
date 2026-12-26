@@ -660,30 +660,45 @@ function renderAdvisorModal(d) {
         const riskPct = Math.abs((cur_v - sl_v) / cur_v * 100);
         const ps1 = d.position_sizing_1pct;
         const ps2 = d.position_sizing_2pct;
-        html += `<div class="glass-card" style="border-right:3px solid #10B981;">
+        const rrBad = rr_net < 1.0;
+        const rrColor = rr_net >= 1.2 ? '#10B981' : rr_net >= 1.0 ? '#F59E0B' : '#EF4444';
+        html += `<div class="glass-card" style="border-right:3px solid ${rrColor};">
             <div style="font-size:12px; color:#10B981; margin-bottom:10px;">📐 نسبت ریسک/ریوارد و حجم پیشنهادی</div>
             <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;">
                 <span>R:R خام (TP1):</span>
-                <span style="color:#10B981; font-weight:bold;">1 : ${rr_raw.toFixed(2)}</span>
+                <span style="color:${rr_raw >= 1.5 ? '#10B981' : rr_raw >= 1.0 ? '#F59E0B' : '#EF4444'}; font-weight:bold;">1 : ${rr_raw.toFixed(2)}</span>
             </div>
             <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;">
                 <span>R:R پس از کارمزد:</span>
-                <span style="color:${rr_net >= 1.2 ? '#10B981' : '#F59E0B'}; font-weight:bold;">1 : ${rr_net.toFixed(2)}</span>
+                <span style="color:${rrColor}; font-weight:bold;">1 : ${rr_net.toFixed(2)}</span>
             </div>
             <div style="font-size:11px; color:#94A3B8; margin:8px 0; border-top:1px solid #334155; padding-top:8px;">
                 فاصله تا SL: <b>${riskPct.toFixed(2)}%</b>
             </div>`;
-        if (ps1) {
+        if (rrBad) {
+            html += `<div style="background:${rr_net < 0 ? '#EF444422' : '#F59E0B22'}; border:1px solid ${rr_net < 0 ? '#EF4444' : '#F59E0B'}; padding:10px; border-radius:8px; margin-top:8px; color:${rr_net < 0 ? '#EF4444' : '#F59E0B'}; font-size:12px; line-height:1.7;">
+                <div style="font-weight:bold; margin-bottom:4px;">${rr_net < 0 ? '🚫 R:R پس از کارمزد منفی' : '⚠️ R:R ضعیف (زیر ۱)'}</div>
+                <div>این ستاپ ${rr_net < 0 ? 'حتی با رسیدن به TP1 ضرر می‌دهد' : 'به‌اندازه کافی سود نمی‌دهد'} — <b>ورود توصیه نمی‌شود</b>.</div>
+                <div style="margin-top:4px; font-size:11px;">دلیل: فاصله TP1 (${rr_raw.toFixed(2)}R) کمتر از SL + کارمزد ۰.۷٪ است.</div>
+            </div>`;
+        } else if (ps1) {
+            const risk1 = ps1.risk_amount_actual ?? ps1.risk_amount_target ?? ps1.risk_amount ?? 0;
+            const target1 = ps1.risk_amount_target ?? 0;
             html += `<div style="font-size:11px; color:#CBD5E1; line-height:1.9;">
-                <div>📊 <b>با ریسک ۱٪</b> (${fmt(ps1.risk_amount)}$):</div>
+                <div>📊 <b>با ریسک ۱٪</b>${ps1.capped_by_spot ? ` (هدف $${fmt(target1)} → واقعی $${fmt(risk1)})` : `: $${fmt(risk1)}`}:</div>
                 <div>حجم: <b>${Number(ps1.qty).toFixed(8)}</b> | ارزش: <b>$${fmt(ps1.notional)}</b></div>
                 <div>کارمزد ورود+خروج: <b>$${fmt(ps1.total_fees_rt)}</b></div>
+                ${ps1.capped_by_spot ? `<div style="color:#F59E0B; margin-top:4px;">⚠️ ${ps1.warning || 'حجم به سقف اسپات محدود شد'}</div>` : ''}
             </div>`;
         }
-        if (ps2) {
+        if (!rrBad && ps2) {
+            const risk2 = ps2.risk_amount_actual ?? ps2.risk_amount_target ?? ps2.risk_amount ?? 0;
+            const target2 = ps2.risk_amount_target ?? 0;
             html += `<div style="font-size:11px; color:#CBD5E1; line-height:1.9; margin-top:6px; padding-top:6px; border-top:1px dashed #334155;">
-                <div>📊 <b>با ریسک ۲٪</b> (${fmt(ps2.risk_amount)}$):</div>
+                <div>📊 <b>با ریسک ۲٪</b>${ps2.capped_by_spot ? ` (هدف $${fmt(target2)} → واقعی $${fmt(risk2)})` : `: $${fmt(risk2)}`}:</div>
                 <div>حجم: <b>${Number(ps2.qty).toFixed(8)}</b> | ارزش: <b>$${fmt(ps2.notional)}</b></div>
+                <div>کارمزد ورود+خروج: <b>$${fmt(ps2.total_fees_rt)}</b></div>
+                ${ps2.capped_by_spot ? `<div style="color:#F59E0B; margin-top:4px;">⚠️ ${ps2.warning || 'حجم به سقف اسپات محدود شد'}</div>` : ''}
             </div>`;
         }
         html += `</div>`;
