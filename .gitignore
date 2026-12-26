@@ -6,3 +6,8 @@ __pycache__/
 *.pyc
 *.db
 *.bak_*
+backtest_pro_report.json
+technicalist_pro_v72_report.json
+technicalist_pro_v72_trades.csv
+backtest_reversal_report.json
+backtest_short_report.json
