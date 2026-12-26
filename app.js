@@ -679,7 +679,7 @@ function renderAdvisorModal(d) {
             html += `<div style="background:${rr_net < 0 ? '#EF444422' : '#F59E0B22'}; border:1px solid ${rr_net < 0 ? '#EF4444' : '#F59E0B'}; padding:10px; border-radius:8px; margin-top:8px; color:${rr_net < 0 ? '#EF4444' : '#F59E0B'}; font-size:12px; line-height:1.7;">
                 <div style="font-weight:bold; margin-bottom:4px;">${rr_net < 0 ? '🚫 R:R پس از کارمزد منفی' : '⚠️ R:R ضعیف (زیر ۱)'}</div>
                 <div>این ستاپ ${rr_net < 0 ? 'حتی با رسیدن به TP1 ضرر می‌دهد' : 'به‌اندازه کافی سود نمی‌دهد'} — <b>ورود توصیه نمی‌شود</b>.</div>
-                <div style="margin-top:4px; font-size:11px;">دلیل: فاصله TP1 (${rr_raw.toFixed(2)}R) کمتر از SL + کارمزد ۰.۷٪ است.</div>
+                <div style="margin-top:4px; font-size:11px;">دلیل: R:R خام ${rr_raw.toFixed(2)} است ولی کارمزد ۰.۷٪ رفت‌وبرگشت (و اسلیپیج) آن را به ${rr_net.toFixed(2)} کاهش داد.</div>
             </div>`;
         } else if (ps1) {
             const risk1 = ps1.risk_amount_actual ?? ps1.risk_amount_target ?? ps1.risk_amount ?? 0;
