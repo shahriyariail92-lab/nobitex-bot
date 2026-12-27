@@ -229,69 +229,80 @@ def analyze_signal(symbol, tf_key="1h"):
     pat = candle_pattern(op[:-1], h[:-1], l[:-1], c[:-1])
 
     bull = 0; bear = 0
+    tech_bull = tech_bear = 0
+    mom_bull = mom_bear = 0
+    vol_bull = vol_bear = 0
+    pat_bull = pat_bear = 0
     rb = []; rr = []
 
     if e9 and e21 and e50:
-        if cur > e9 > e21 > e50: bull += 25; rb.append("EMA کامل صعودی")
-        elif cur < e9 < e21 < e50: bear += 25; rr.append("EMA کامل نزولی")
-        elif e9 > e21 > e50: bull += 18; rb.append("EMA9>21>50")
-        elif e9 < e21 < e50: bear += 18; rr.append("EMA9<21<50")
-        elif e9 > e21: bull += 10; rb.append("EMA9>21")
-        elif e9 < e21: bear += 10; rr.append("EMA9<21")
+        if cur > e9 > e21 > e50: bull += 25; tech_bull += 25; rb.append("EMA کامل صعودی")
+        elif cur < e9 < e21 < e50: bear += 25; tech_bear += 25; rr.append("EMA کامل نزولی")
+        elif e9 > e21 > e50: bull += 18; tech_bull += 18; rb.append("EMA9>21>50")
+        elif e9 < e21 < e50: bear += 18; tech_bear += 18; rr.append("EMA9<21<50")
+        elif e9 > e21: bull += 10; tech_bull += 10; rb.append("EMA9>21")
+        elif e9 < e21: bear += 10; tech_bear += 10; rr.append("EMA9<21")
 
     if e200:
-        if cur > e200 * 1.02: bull += 15; rb.append("قیمت بالای EMA200")
-        elif cur < e200 * 0.98: bear += 15; rr.append("قیمت زیر EMA200")
-        else: bull += 5; rb.append("نزدیک EMA200")
+        if cur > e200 * 1.02: bull += 15; tech_bull += 15; rb.append("قیمت بالای EMA200")
+        elif cur < e200 * 0.98: bear += 15; tech_bear += 15; rr.append("قیمت زیر EMA200")
+        else: bull += 5; tech_bull += 5; rb.append("نزدیک EMA200")
 
-    if rsi_v >= 80: bear += 40; rr.append(f"RSI اشباع خرید شدید ({rsi_v:.1f})")
-    elif rsi_v >= 70: bear += 20; rr.append(f"RSI اشباع خرید ({rsi_v:.1f})")
-    elif rsi_v <= 20: bull += 30; rb.append(f"RSI اشباع فروش شدید ({rsi_v:.1f})")
-    elif rsi_v <= 30: bull += 15; rb.append(f"RSI اشباع فروش ({rsi_v:.1f})")
-    elif rsi_v < 40: bull += 10; rb.append(f"RSI پایین ({rsi_v:.1f})")
-    elif rsi_v > 60: bear += 10; rr.append(f"RSI بالا ({rsi_v:.1f})")
+    if rsi_v >= 80: bear += 40; mom_bear += 40; rr.append(f"RSI اشباع خرید شدید ({rsi_v:.1f})")
+    elif rsi_v >= 70: bear += 20; mom_bear += 20; rr.append(f"RSI اشباع خرید ({rsi_v:.1f})")
+    elif rsi_v <= 20: bull += 30; mom_bull += 30; rb.append(f"RSI اشباع فروش شدید ({rsi_v:.1f})")
+    elif rsi_v <= 30: bull += 15; mom_bull += 15; rb.append(f"RSI اشباع فروش ({rsi_v:.1f})")
+    elif rsi_v < 40: bull += 10; mom_bull += 10; rb.append(f"RSI پایین ({rsi_v:.1f})")
+    elif rsi_v > 60: bear += 10; mom_bear += 10; rr.append(f"RSI بالا ({rsi_v:.1f})")
     else:
-        if rsi_v > 50: bull += 5; rb.append(f"RSI بالای 50 ({rsi_v:.1f})")
-        else: bear += 5; rr.append(f"RSI زیر 50 ({rsi_v:.1f})")
+        if rsi_v > 50: bull += 5; mom_bull += 5; rb.append(f"RSI بالای 50 ({rsi_v:.1f})")
+        else: bear += 5; mom_bear += 5; rr.append(f"RSI زیر 50 ({rsi_v:.1f})")
 
     if len(c) >= 26 and (macd_line != 0 or macd_signal != 0):
-        if macd_line > macd_signal and macd_line > 0: bull += 15; rb.append("MACD صعودی و مثبت")
-        elif macd_line > macd_signal: bull += 8; rb.append("کراس MACD صعودی")
-        elif macd_line < macd_signal and macd_line < 0: bear += 15; rr.append("MACD نزولی و منفی")
-        else: bear += 8; rr.append("کراس MACD نزولی")
+        if macd_line > macd_signal and macd_line > 0: bull += 15; mom_bull += 15; rb.append("MACD صعودی و مثبت")
+        elif macd_line > macd_signal: bull += 8; mom_bull += 8; rb.append("کراس MACD صعودی")
+        elif macd_line < macd_signal and macd_line < 0: bear += 15; mom_bear += 15; rr.append("MACD نزولی و منفی")
+        else: bear += 8; mom_bear += 8; rr.append("کراس MACD نزولی")
 
-    if st == 1: bull += 15; rb.append("Supertrend صعودی")
-    elif st == -1: bear += 15; rr.append("Supertrend نزولی")
+    if st == 1: bull += 15; mom_bull += 15; rb.append("Supertrend صعودی")
+    elif st == -1: bear += 15; mom_bear += 15; rr.append("Supertrend نزولی")
 
     if adx_v > 30:
-        if bull > bear: bull += 10; rb.append(f"روند قوی (ADX {adx_v:.1f})")
-        else: bear += 10; rr.append(f"روند قوی نزولی (ADX {adx_v:.1f})")
+        if bull > bear: bull += 10; tech_bull += 10; rb.append(f"روند قوی (ADX {adx_v:.1f})")
+        else: bear += 10; tech_bear += 10; rr.append(f"روند قوی نزولی (ADX {adx_v:.1f})")
     elif adx_v > 20:
-        if bull > bear: bull += 5; rb.append(f"روند متوسط (ADX {adx_v:.1f})")
-        else: bear += 5; rr.append(f"روند نزولی متوسط (ADX {adx_v:.1f})")
+        if bull > bear: bull += 5; tech_bull += 5; rb.append(f"روند متوسط (ADX {adx_v:.1f})")
+        else: bear += 5; tech_bear += 5; rr.append(f"روند نزولی متوسط (ADX {adx_v:.1f})")
 
     if vr > 2.0:
-        if c[-1] > c[-2]: bull += 10; rb.append(f"حجم انفجاری خرید ({vr:.1f}x)")
-        else: bear += 10; rr.append(f"حجم انفجاری فروش ({vr:.1f}x)")
+        if c[-1] > c[-2]: bull += 10; vol_bull += 10; rb.append(f"حجم انفجاری خرید ({vr:.1f}x)")
+        else: bear += 10; vol_bear += 10; rr.append(f"حجم انفجاری فروش ({vr:.1f}x)")
     elif vr > 1.3:
-        if c[-1] > c[-2]: bull += 5; rb.append(f"حجم بالا خرید ({vr:.1f}x)")
-        else: bear += 5; rr.append(f"حجم بالا فروش ({vr:.1f}x)")
+        if c[-1] > c[-2]: bull += 5; vol_bull += 5; rb.append(f"حجم بالا خرید ({vr:.1f}x)")
+        else: bear += 5; vol_bear += 5; rr.append(f"حجم بالا فروش ({vr:.1f}x)")
 
-    if struct == "uptrend": bull += 10; rb.append("ساختار HH/HL")
-    elif struct == "downtrend": bear += 10; rr.append("ساختار LH/LL")
+    if struct == "uptrend": bull += 10; pat_bull += 10; rb.append("ساختار HH/HL")
+    elif struct == "downtrend": bear += 10; pat_bear += 10; rr.append("ساختار LH/LL")
 
-    if pat in ("bull_engulf", "hammer"): bull += 5; rb.append(f"الگوی {pat}")
-    elif pat in ("bear_engulf", "shooting_star"): bear += 5; rr.append(f"الگوی {pat}")
+    if pat in ("bull_engulf", "hammer"): bull += 5; pat_bull += 5; rb.append(f"الگوی {pat}")
+    elif pat in ("bear_engulf", "shooting_star"): bear += 5; pat_bear += 5; rr.append(f"الگوی {pat}")
 
-    if bb_pct > 95: bear += 25; rr.append("بالای باند بالای BB (خطر پامپ)")
-    elif bb_pct > 85: bear += 10; rr.append("نزدیک باند بالا BB")
-    elif bb_pct < 5: bull += 25; rb.append("زیر باند پایین BB (فرصت برگشت)")
-    elif bb_pct < 15: bull += 10; rb.append("نزدیک باند پایین BB")
+    if bb_pct > 95: bear += 25; mom_bear += 25; rr.append("بالای باند بالای BB (خطر پامپ)")
+    elif bb_pct > 85: bear += 10; mom_bear += 10; rr.append("نزدیک باند بالا BB")
+    elif bb_pct < 5: bull += 25; mom_bull += 25; rb.append("زیر باند پایین BB (فرصت برگشت)")
+    elif bb_pct < 15: bull += 10; mom_bull += 10; rb.append("نزدیک باند پایین BB")
 
     if vr < 0.5 and bull > bear:
-        bear += 15; rr.append(f"حجم بسیار پایین ({vr:.2f}x) - عدم تایید حرکت")
+        bear += 15; vol_bear += 15; rr.append(f"حجم بسیار پایین ({vr:.2f}x) - عدم تایید حرکت")
 
     net = bull - bear
+
+    breakdown = {
+        "technical": {"bull": tech_bull, "bear": tech_bear, "net": tech_bull - tech_bear},
+        "momentum": {"bull": mom_bull, "bear": mom_bear, "net": mom_bull - mom_bear},
+        "volume": {"bull": vol_bull, "bear": vol_bear, "net": vol_bull - vol_bear},
+        "patterns": {"bull": pat_bull, "bear": pat_bear, "net": pat_bull - pat_bear},
+    }
 
     # گیت ضدپامپ
     near_res_pct = ((res - cur) / cur * 100) if res else None
@@ -330,6 +341,7 @@ def analyze_signal(symbol, tf_key="1h"):
     return {
         "symbol": symbol, "timeframe": tf_key, "price": cur,
         "signal": sig, "label": label, "strength": abs(net),
+        "breakdown": breakdown,
         "net_score": net, "bull": bull, "bear": bear,
         "anti_pump_active": len(anti_pump) > 0,
         "anti_pump_reasons": anti_pump,

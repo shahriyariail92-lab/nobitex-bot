@@ -517,7 +517,7 @@ function renderSignalsList() {
                 <div class="pump-symbol" style="color:${sigColor};">${s.symbol.replace('USDT','')}</div>
                 <div class="pump-status" style="color:${sigColor}; font-size:11px;">${s.label || s.overall}</div>
                 <div style="font-size:11px; color:#94A3B8; margin-top:3px;">
-                    15m ${badge(tf.short_15m?.signal)} · 1h ${badge(tf.medium_1h?.signal)} · 4h ${badge(tf.long_4h?.signal)}
+                    15m ${badge(tf.short_15m?.signal)} · 1h ${badge(tf.medium_1h?.signal)} · 4h ${badge(tf.long_4h?.signal)} · 1d ${badge(tf.macro_1d?.signal)}
                     ${s.alignment?.all_aligned ? '<span style="color:#10B981;"> ✅ هم‌سو</span>' : ''}
                 </div>
             </div>
@@ -550,6 +550,20 @@ function renderSignalModal(d) {
         if (!tfData) return `<div style="padding:10px; background:rgba(255,255,255,0.05); border-radius:8px; margin-bottom:8px; font-size:12px; color:#94A3B8;">${label}: داده کافی نیست</div>`;
         const c = tfData.signal.includes('BUY') ? '#10B981' : tfData.signal.includes('SELL') ? '#EF4444' : '#64748B';
         const ind = tfData.indicators || {};
+        const bd = tfData.breakdown || {};
+        const bdItems = [
+            {k: 'technical', label: '🎯 تکنیکال', max: 50},
+            {k: 'momentum', label: '⚡ مومنتوم', max: 95},
+            {k: 'volume', label: '📊 حجم', max: 25},
+            {k: 'patterns', label: '🧩 الگو', max: 15},
+        ];
+        const bd_html = bd.technical ? `<div style="margin-top:6px; padding:6px 8px; background:rgba(15,23,42,0.5); border-radius:6px; font-size:10px; color:#CBD5E1; line-height:1.8;">${bdItems.map(it => {
+            const b = bd[it.k] || {net: 0};
+            const n = b.net || 0;
+            const pct = Math.max(0, Math.min(100, Math.round(50 + (n / it.max) * 50)));
+            const col = pct > 55 ? '#10B981' : pct < 45 ? '#EF4444' : '#64748B';
+            return `<span style="display:inline-block; margin:0 8px 3px 0;">${it.label}: <b style="color:${col};">${pct}%</b> <span style="color:#64748B; font-size:9px;">(${n >= 0 ? '+' : ''}${n})</span></span>`;
+        }).join('')}</div>` : '';
         return `<div style="padding:12px; background:rgba(255,255,255,0.05); border-radius:10px; margin-bottom:10px; border-right:4px solid ${c};">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
                 <span style="font-weight:bold; font-size:13px; color:#E2E8F0;">${label}</span>
@@ -559,6 +573,7 @@ function renderSignalModal(d) {
                 <div>RSI: <b>${ind.rsi || '-'}</b> · ADX: <b>${ind.adx || '-'}</b> · ATR: <b>${ind.atr_pct || '-'}%</b> · حجم: <b>${ind.vol_ratio || '-'}x</b></div>
                 <div>Supertrend: <b>${ind.supertrend === 1 ? '▲ صعودی' : ind.supertrend === -1 ? '▼ نزولی' : '-'}</b> · ساختار: <b>${ind.structure || '-'}</b></div>
             </div>
+            ${bd_html}
             ${tfData.reasons_bull && tfData.reasons_bull.length ? `<div style="font-size:11px; color:#10B981; margin-top:6px; background:rgba(16,185,129,0.1); padding:6px; border-radius:6px;">✅ ${tfData.reasons_bull.join(' · ')}</div>` : ''}
             ${tfData.reasons_bear && tfData.reasons_bear.length ? `<div style="font-size:11px; color:#EF4444; margin-top:6px; background:rgba(239,68,68,0.1); padding:6px; border-radius:6px;">⚠️ ${tfData.reasons_bear.join(' · ')}</div>` : ''}
         </div>`;
@@ -566,7 +581,7 @@ function renderSignalModal(d) {
     let html = `
         <div class="glass-card" style="background:rgba(6,182,212,0.08); border:1px solid ${sigColor};">
             <div style="text-align:center;">
-                <div style="font-size:11px; color:#94A3B8; margin-bottom:5px;">سیگنال تجمیعی ۳ تایم‌فریم</div>
+                <div style="font-size:11px; color:#94A3B8; margin-bottom:5px;">سیگنال تجمیعی ۴ تایم‌فریم</div>
                 <div style="font-size:20px; font-weight:bold; color:${sigColor};">${d.label}</div>
                 <div style="font-size:32px; font-weight:bold; color:${sigColor}; margin-top:4px;">${d.confidence.toFixed(0)}%</div>
             </div>
@@ -574,6 +589,7 @@ function renderSignalModal(d) {
         ${renderTF('کوتاه‌مدت (۱۵ دقیقه)', d.timeframes.short_15m)}
         ${renderTF('میان‌مدت (۱ ساعته)', d.timeframes.medium_1h)}
         ${renderTF('بلندمدت (۴ ساعته)', d.timeframes.long_4h)}
+        ${renderTF('کلان (۱ روزه)', d.timeframes.macro_1d)}
         <div class="glass-card" style="text-align:center;">
             <a href="https://www.tradingview.com/chart/?symbol=BINANCE:${d.symbol}" target="_blank" style="color:#06B6D4; text-decoration:none; font-size:13px;">
                 <i class="fas fa-chart-line"></i> مشاهده چارت TradingView
