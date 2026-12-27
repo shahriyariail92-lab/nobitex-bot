@@ -126,6 +126,34 @@
         <i class="fas fa-power-off"></i> توقف اضطراری کل سیستم
       </button>
     </div>
+
+    <!-- 🆕 Alerts Management -->
+    <div class="glass-card" style="border-right: 3px solid #F59E0B;">
+      <h4 style="font-size:14px; color:#F59E0B; margin-bottom:12px;">
+        🔔 مدیریت آلارم‌ها (فقط BTCUSDT)
+      </h4>
+      <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+        <select id="alert-type" style="flex:1; min-width:120px; padding:8px; border-radius:8px; background:#0F172A; color:#fff; border:1px solid #334155; font-family:Tahoma;">
+          <option value="breakout">شکست صعودی</option>
+          <option value="breakdown">شکست نزولی</option>
+          <option value="sl_near">نزدیک SL</option>
+          <option value="tp_near">نزدیک TP</option>
+        </select>
+        <input type="number" id="alert-threshold" placeholder="قیمت آستانه" style="flex:1; min-width:120px; padding:8px; border-radius:8px; background:#0F172A; color:#fff; border:1px solid #334155; font-family:Tahoma;" step="any">
+      </div>
+      <div style="display:flex; gap:8px; margin-bottom:12px; align-items:center;">
+        <input type="number" id="alert-cooldown" placeholder="Cooldown (ثانیه)" value="1800" style="flex:1; padding:8px; border-radius:8px; background:#0F172A; color:#fff; border:1px solid #334155; font-family:Tahoma;">
+        <label style="display:flex; align-items:center; gap:6px; color:#CBD5E1; font-size:12px; white-space:nowrap;">
+          <input type="checkbox" id="alert-oneshot" checked>
+          یک‌باره
+        </label>
+      </div>
+      <button class="btn-primary" style="width:100%; background:linear-gradient(90deg,#F59E0B,#B45309); margin-bottom:12px;" onclick="addAlert()">
+        <i class="fas fa-plus"></i> افزودن آلارم
+      </button>
+      <div id="alerts-list-container" style="font-size:12px;"></div>
+    </div>
+
   </div>
 </div>
 

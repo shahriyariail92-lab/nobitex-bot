@@ -761,6 +761,86 @@ function drawAdvisorChart(d) {
 }
 
 // ================= راه‌اندازی =================
+
+
+// ================= 🆕 Alert Management =================
+async function fetchAlerts() {
+  const c = document.getElementById('alerts-list-container');
+  if (!c) return;
+  try {
+    const r = await safeFetch(`${API_URL}/alerts/list`, {}, 8000);
+    const list = await r.json();
+    if (!Array.isArray(list) || !list.length) {
+      c.innerHTML = '<p style="color:#94A3B8; text-align:center; padding:8px;">آلارمی وجود ندارد</p>';
+      return;
+    }
+    c.innerHTML = list.map(a => {
+      const statusColor = a.active ? '#10B981' : '#64748B';
+      const typeLabel = {breakout:'شکست صعودی', breakdown:'شکست نزولی', sl_near:'نزدیک SL', tp_near:'نزدیک TP'}[a.type] || a.type;
+      const triggered = a.last_triggered > 0 ? new Date(a.last_triggered*1000).toLocaleString('fa-IR') : '-';
+      return `<div style="display:flex; justify-content:space-between; align-items:center; padding:8px; background:rgba(255,255,255,0.03); border-radius:6px; margin-bottom:6px; border-right:2px solid ${statusColor};">
+        <div style="flex:1;">
+          <div style="font-weight:bold; color:#E2E8F0; font-size:12px;">${typeLabel}${a.threshold > 0 ? ' @ $'+Number(a.threshold).toLocaleString() : ''}</div>
+          <div style="font-size:10px; color:#94A3B8; margin-top:2px;">آخرین شلیک: ${triggered}</div>
+        </div>
+        <div style="display:flex; gap:4px;">
+          <button onclick="toggleAlert(${a.id})" style="padding:5px 9px; border-radius:5px; border:none; cursor:pointer; background:${a.active ? '#10B98122' : '#F59E0B22'}; color:${a.active ? '#10B981' : '#F59E0B'}; font-size:11px; font-family:Tahoma;">
+            ${a.active ? 'فعال' : 'غیرفعال'}
+          </button>
+          <button onclick="deleteAlert(${a.id})" style="padding:5px 9px; border-radius:5px; border:none; cursor:pointer; background:#EF444422; color:#EF4444; font-size:11px;">
+            ✕
+          </button>
+        </div>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    c.innerHTML = '<p style="color:#EF4444; text-align:center; padding:8px;">خطا در دریافت آلارم‌ها</p>';
+  }
+}
+
+async function addAlert() {
+  const type = document.getElementById('alert-type')?.value;
+  const threshold = parseFloat(document.getElementById('alert-threshold')?.value || '0');
+  const cooldown = parseInt(document.getElementById('alert-cooldown')?.value || '1800');
+  const oneShot = document.getElementById('alert-oneshot')?.checked;
+  if (!type) return alert('لطفاً نوع آلارم را انتخاب کنید');
+  if ((type === 'breakout' || type === 'breakdown') && !threshold) {
+    return alert('لطفاً قیمت آستانه را وارد کنید');
+  }
+  try {
+    const r = await fetch(`${API_URL}/alerts/add`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({symbol: 'BTCUSDT', type, threshold, cooldown, one_shot: oneShot})
+    });
+    const d = await r.json();
+    if (d.status === 'success' || d.id) {
+      const th = document.getElementById('alert-threshold');
+      if (th) th.value = '';
+      fetchAlerts();
+      alert('✅ آلارم ثبت شد');
+    } else {
+      alert('خطا: ' + (d.error || 'ناشناخته'));
+    }
+  } catch (e) { alert('خطا در ارتباط با سرور'); }
+}
+
+async function toggleAlert(id) {
+  try {
+    await fetch(`${API_URL}/alerts/toggle/${id}`, {method: 'POST'});
+    fetchAlerts();
+  } catch (e) { alert('خطا'); }
+}
+
+async function deleteAlert(id) {
+  if (!confirm('این آلارم حذف شود؟')) return;
+  try {
+    await fetch(`${API_URL}/alerts/delete/${id}`, {method: 'POST'});
+    fetchAlerts();
+  } catch (e) { alert('خطا'); }
+}
+
+
 let intervalsStarted = false;
 function initAppData(){
     if(localStorage.getItem('isLoggedIn')!=='true') return;
