@@ -131,7 +131,7 @@ function renderCryptoList(filter, searchText) {
         const vol = (Number(coin.total_volume || 0) / 1000000).toFixed(2) + 'M';
         const avatar = coin.name ? coin.name.slice(0, 1) : '?';
         container.innerHTML += `
-            <div class="crypto-card-new" onclick="openChart('BINANCE:${coin.name}USDT', '${coin.name}', ${coin.current_price}, '')">
+            <div class="crypto-card-new" onclick="openSignalDetail('${coin.name}USDT')">
                 <div class="card-top">
                     <div class="card-info">
                         <div style="width:35px;height:35px;border-radius:50%;background:linear-gradient(135deg,#3B82F6,#1D4ED8);display:flex;align-items:center;justify-content:center;font-weight:bold;color:#fff;">${avatar}</div>
@@ -144,6 +144,10 @@ function renderCryptoList(filter, searchText) {
                         <div style="font-weight: bold; font-size: 15px;">$${price}</div>
                         <div style="font-size: 12px; color: ${isPos ? '#10B981' : '#EF4444'}; font-weight: bold;">${isPos ? '▲' : '▼'} ${Math.abs(change)}%</div>
                     </div>
+                </div>
+                <div style="display:flex; gap:6px; margin-top:8px;">
+                    <button onclick="event.stopPropagation(); openSignalDetail('${coin.name}USDT')" style="flex:1; padding:6px; font-size:11px; border-radius:6px; border:1px solid #06B6D4; background:rgba(6,182,212,0.15); color:#06B6D4; font-family:Tahoma; cursor:pointer;">🔍 تحلیل 4 تایم‌فریم</button>
+                    <button onclick="event.stopPropagation(); openChart('BINANCE:${coin.name}USDT', '${coin.name}', ${coin.current_price}, '')" style="flex:1; padding:6px; font-size:11px; border-radius:6px; border:1px solid #3B82F6; background:rgba(59,130,246,0.15); color:#3B82F6; font-family:Tahoma; cursor:pointer;">📈 چارت</button>
                 </div>
             </div>`;
     });
