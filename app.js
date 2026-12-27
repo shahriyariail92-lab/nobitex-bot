@@ -622,7 +622,24 @@ function renderAdvisorModal(d) {
     const cur = d.current_price; const pnl = d.pnl_percent;
     const pnlStr = pnl !== null ? `${pnl >= 0 ? '+' : ''}${pnl}%` : null;
     const pnlColor = pnl === null ? '#94A3B8' : (pnl >= 0 ? '#10B981' : '#EF4444');
-    let html = `<div class="glass-card" style="background:rgba(6,182,212,0.1); border-right:4px solid ${d.recommendation_color};">
+    
+    let advisorBanners = '';
+    if (d.advisor_mode === 'spot_long_management') {
+        advisorBanners += `<div class="glass-card" style="background:rgba(59,130,246,0.12); border:1px solid #3B82F6; font-size:11px; color:#CBD5E1; line-height:1.8;">
+            ℹ️ <b>حالت مشاوره:</b> این تحلیل فقط برای <b>دارایی‌های اسپات (Long / نگهداری / خروج)</b> است — ربات سیگنال شورت (Short) صادر نمی‌کند.
+        </div>`;
+    }
+    if (d.range_veto_active) {
+        advisorBanners += `<div class="glass-card" style="background:rgba(245,158,11,0.15); border:1px solid #F59E0B; font-size:12px; color:#FBBF24; font-weight:bold;">
+            ⏸ گیت ضد رِنج فعال است: ${(d.range_veto_reasons || []).join(' · ')} — ورود جدید توصیه نمی‌شود.
+        </div>`;
+    }
+    if (d.conflict_warning) {
+        advisorBanners += `<div class="glass-card" style="background:rgba(239,68,68,0.12); border:1px solid #EF4444; font-size:12px; color:#FCA5A5; line-height:1.8;">
+            ${d.conflict_warning}
+        </div>`;
+    }
+    let html = advisorBanners + `<div class="glass-card" style="background:rgba(6,182,212,0.1); border-right:4px solid ${d.recommendation_color};">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
             <div><div style="font-size:11px; color:#94A3B8;">قیمت فعلی</div><div style="font-size:22px; font-weight:bold; color:#E2E8F0;">$${fmt(cur)}</div></div>
             ${pnlStr ? `<div style="text-align:left;"><div style="font-size:11px; color:#94A3B8;">سود/ضرر شما (ورود $${fmt(d.entry_price)})</div><div style="font-size:22px; font-weight:bold; color:${pnlColor};">${pnlStr}</div></div>` : ''}
@@ -644,8 +661,10 @@ function renderAdvisorModal(d) {
         <div style="font-size:12px; color:#3B82F6; margin-bottom:10px;"><i class="fas fa-chart-line"></i> نمودار با سطوح</div>
         <div style="position:relative; height:300px;"><canvas id="advisor-chart"></canvas></div>
     </div>`;
+    const isBearishAdvice = (d.recommendation === 'SELL' || d.recommendation === 'REDUCE' || d.score <= -20);
+    const levelsTitle = isBearishAdvice ? 'سطوح مدیریت پوزیشن لانگ (خروج/کاهش)' : 'سطوح پیشنهادی ورود (Long)';
     html += `<div class="glass-card" style="border-right:3px solid #F59E0B;">
-        <div style="font-size:12px; color:#F59E0B; margin-bottom:10px;">سطوح پیشنهادی</div>
+        <div style="font-size:12px; color:#F59E0B; margin-bottom:10px;">${levelsTitle}</div>
         <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;"><span>حد ضرر (SL):</span><span style="color:#EF4444; font-weight:bold;">$${fmt(d.levels.sl)}</span></div>
         <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;"><span>هدف اول (TP1):</span><span style="color:#10B981; font-weight:bold;">$${fmt(d.levels.tp1)}</span></div>
         <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;"><span>هدف دوم (TP2):</span><span style="color:#10B981; font-weight:bold;">$${fmt(d.levels.tp2)}</span></div>
@@ -656,7 +675,15 @@ function renderAdvisorModal(d) {
     const rr_net = d.levels?.risk_reward_net || 0;
     const sl_v = d.levels?.sl || 0;
     const cur_v = d.current_price || 0;
-    if (rr_raw > 0 && sl_v > 0) {
+    const isBearishAdviceRR = (d.recommendation === 'SELL' || d.recommendation === 'REDUCE' || d.score <= -20);
+    if (isBearishAdviceRR) {
+        html += `<div class="glass-card" style="border-right:3px solid #F97316;">
+            <div style="font-size:12px; color:#F97316; margin-bottom:8px;">🎯 توصیه اجرایی (اسپات)</div>
+            <div style="font-size:12px; color:#CBD5E1; line-height:1.9;">
+                سیگنال فعلی <b>نزولی / کاهشی</b> است. در حالت اسپات، اقدامی برای <b>باز کردن پوزیشن جدید</b> وجود ندارد؛ اگر دارایی دارید، <b>کاهش تدریجی / خروج</b> بررسی شود. سطوح TP1/TP2/TP3 بالا فقط اهداف احتمالی در صورت برگشت (Long) هستند و برای شورت نیستند.
+            </div>
+        </div>`;
+    } else if (rr_raw > 0 && sl_v > 0) {
         const riskPct = Math.abs((cur_v - sl_v) / cur_v * 100);
         const ps1 = d.position_sizing_1pct;
         const ps2 = d.position_sizing_2pct;

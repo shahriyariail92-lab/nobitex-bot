@@ -583,6 +583,19 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
     else:
         rec, rec_label, rec_color = "SELL", "🔻 فروش — خروج توصیه می‌شود", "#EF4444"
 
+    # 🆕 تشخیص تضاد الگو و سیگنال (تأییدشده و در انتظار)
+    conflict_warning = None
+    bull_all = [p for p in patterns if p.get("type") == "bullish"]
+    bear_all = [p for p in patterns if p.get("type") == "bearish"]
+    if rec in ("STRONG_BUY", "BUY") and bear_all:
+        p0 = bear_all[0]
+        st_fa = "تأییدشده" if p0.get("confirmed") else "در انتظار"
+        conflict_warning = f"⚠️ تضاد: الگوی نزولی {st_fa} ({p0['name_fa']}) در برابر سیگنال خرید — احتیاط"
+    elif rec in ("SELL", "REDUCE") and bull_all:
+        p0 = bull_all[0]
+        st_fa = "تأییدشده" if p0.get("confirmed") else "در انتظار شکست"
+        conflict_warning = f"⚠️ تضاد: الگوی صعودی {st_fa} ({p0['name_fa']}) در برابر سیگنال نزولی — این سیگنال فقط برای کاهش/خروج اسپات است، نه شورت"
+
     # A5: confidence weighted by data depth
     data_factor = min(1.0, len(c) / 200.0)
     confidence = round(min(100, abs(score) * data_factor), 1)
@@ -667,6 +680,12 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
     chart_n = min(120, len(c))
     return {
         "symbol": symbol, "timeframe": tf_key, "current_price": cur,
+        "advisor_mode": "spot_long_management",
+        "conflict_warning": conflict_warning,
+        "is_short_signal": False,
+        "range_veto_active": bool(range_veto),
+        "range_veto_reasons": range_veto,
+        "indicator_conflict": True if (ml is not None and ml > ms and cur < e50 if e50 else False) else False,
         "entry_price": entry_price, "pnl_percent": pnl_pct,
         "score": score, "confidence": confidence,
         "recommendation": rec, "recommendation_label": rec_label, "recommendation_color": rec_color,
