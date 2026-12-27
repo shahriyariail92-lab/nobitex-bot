@@ -211,6 +211,7 @@ class PriceAlert(db.Model):
     is_active = db.Column(db.Boolean, default=False)
     last_triggered = db.Column(db.Float, default=0.0)
     cooldown_sec = db.Column(db.Integer, default=1800)
+    one_shot = db.Column(db.Boolean, default=True)
 
 
 class ArbBotState(db.Model):
@@ -268,7 +269,12 @@ def ensure_db_schema():
             try:
                 pa_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(price_alert)")).fetchall()]
                 if not pa_cols:
-                    conn.execute(text("CREATE TABLE IF NOT EXISTS price_alert (id INTEGER PRIMARY KEY, symbol VARCHAR(20), alert_type VARCHAR(30), threshold FLOAT, is_active BOOLEAN, last_triggered FLOAT, cooldown_sec INTEGER)"))
+                    try:
+                        conn.execute(text("ALTER TABLE price_alert ADD COLUMN one_shot BOOLEAN DEFAULT 1"))
+                        conn.commit()
+                    except Exception:
+                        pass
+                    conn.execute(text("CREATE TABLE IF NOT EXISTS price_alert (id INTEGER PRIMARY KEY, symbol VARCHAR(20), alert_type VARCHAR(30), threshold FLOAT, is_active BOOLEAN, last_triggered FLOAT, cooldown_sec INTEGER, one_shot BOOLEAN DEFAULT 1)"))
                     conn.commit()
             except Exception as e:
                 print(f"⚠️ price_alert migration: {e}", flush=True)
@@ -362,6 +368,7 @@ def add_log(msg):
 
 def send_bale(msg):
     if not BALE_BOT_TOKEN or not BALE_CHAT_ID:
+        print(f"⚠️ BALE not configured: token={bool(BALE_BOT_TOKEN)} chat={bool(BALE_CHAT_ID)}", flush=True)
         return
     try:
         if PAPER_TRADE_MODE:
@@ -2490,8 +2497,12 @@ def check_alerts(state):
                 triggered = True
                 msg = f"🔻 شکست نزولی {round(alert.threshold,2)}: قیمت {round(cur,2)}"
             if triggered:
+                add_log(f"🔔 ALERT TRIGGERED: {msg}")
                 send_bale(msg)
                 alert.last_triggered = now
+                if getattr(alert, "one_shot", True):
+                    alert.is_active = False
+                    add_log(f"✅ آلارم #{alert.id} پس از شلیک غیرفعال شد (one-shot)")
                 db.session.commit()
     except Exception as e:
         print(f"alert err: {e}", flush=True)
@@ -2505,6 +2516,9 @@ def alert_loop():
                 st = get_state()
                 if st and st.is_active:
                     check_alerts(st)
+                    print(f"[alert_loop] cycle checked at {time.strftime('%H:%M:%S')}", flush=True)
+                else:
+                    print(f"[alert_loop] state inactive or missing", flush=True)
         except Exception as e:
             print(f"alert_loop err: {e}", flush=True)
         time.sleep(30)
@@ -2532,6 +2546,7 @@ def alerts_add():
             threshold=float(d.get("threshold", 0)),
             is_active=True,
             cooldown_sec=int(d.get("cooldown", 1800)),
+            one_shot=bool(d.get("one_shot", True)),
         )
         db.session.add(a)
         db.session.commit()
