@@ -109,21 +109,90 @@ def candle_pattern(o, h, l, c):
     return "none"
 
 def fetch_ohlc(symbol, resolution, limit=250):
+    """Fetch OHLC with pagination. Nobitex caps ~500 candles per request."""
+    all_d = {"t": [], "open": [], "high": [], "low": [], "close": [], "volume": []}
     end = int(time.time())
-    start = end - limit * resolution * 60
-    url = f"{NOBITEX_API}/market/udf/history?symbol={symbol}&resolution={resolution}&from={start}&to={end}"
-    try:
-        r = requests.get(url, timeout=10)
-        if r.status_code == 200 and r.json().get("s") == "ok":
+    remaining = limit
+    while remaining > 0:
+        chunk = min(remaining, 500)
+        start = end - chunk * resolution * 60
+        url = f"{NOBITEX_API}/market/udf/history?symbol={symbol}&resolution={resolution}&from={start}&to={end}"
+        try:
+            r = requests.get(url, timeout=10)
+            if r.status_code != 200:
+                break
             d = r.json()
-            return {"open": d["o"], "high": d["h"], "low": d["l"], "close": d["c"], "volume": d["v"]}
-    except Exception:
-        pass
-    return None
+            if d.get("s") != "ok":
+                break
+            t_arr = d.get("t", [])
+            if not t_arr:
+                break
+            all_d["t"] = t_arr + all_d["t"]
+            all_d["open"] = d["o"] + all_d["open"]
+            all_d["high"] = d["h"] + all_d["high"]
+            all_d["low"] = d["l"] + all_d["low"]
+            all_d["close"] = d["c"] + all_d["close"]
+            all_d["volume"] = d["v"] + all_d["volume"]
+            oldest = t_arr[0]
+            if oldest >= end - 1:
+                break
+            end = oldest - 1
+            remaining -= len(t_arr)
+            if len(t_arr) < chunk * 0.9:
+                break
+            time.sleep(0.1)
+        except Exception:
+            break
+    if not all_d["t"]:
+        return None
+    return all_d
+
+
+
+def _resample_4h_to_1d(o4):
+    """Resample 4H OHLC to 1D buckets."""
+    days = {}
+    for i in range(len(o4["t"])):
+        dk = o4["t"][i] // 86400
+        op = o4["open"][i]; hi = o4["high"][i]; lo = o4["low"][i]
+        cl = o4["close"][i]; vol = o4["volume"][i]
+        if dk not in days:
+            days[dk] = [op, hi, lo, cl, vol]
+        else:
+            r = days[dk]
+            r[1] = max(r[1], hi)
+            r[2] = min(r[2], lo)
+            r[3] = cl
+            r[4] += vol
+    keys = sorted(days.keys())
+    out = {"open": [], "high": [], "low": [], "close": [], "volume": []}
+    for k in keys:
+        r = days[k]
+        out["open"].append(r[0])
+        out["high"].append(r[1])
+        out["low"].append(r[2])
+        out["close"].append(r[3])
+        out["volume"].append(r[4])
+    return out
+
+
+def fetch_ohlc_smart(symbol, resolution, limit=250):
+    """Try direct fetch; if insufficient and target is 1D+, resample from 4H."""
+    o = fetch_ohlc(symbol, resolution, limit)
+    if o and len(o["close"]) >= 60:
+        return o
+    if resolution >= 1440:  # 1D or higher
+        o4 = fetch_ohlc(symbol, 240, 1500)  # ~250 days of 4H
+        if o4 and len(o4["close"]) > 100:
+            d1 = _resample_4h_to_1d(o4)
+            if len(d1["close"]) >= 60:
+                return d1
+    return o
+
 
 def analyze_signal(symbol, tf_key="1h"):
     tf = TF_MAP.get(tf_key, 60)
-    o = fetch_ohlc(symbol, tf, 250)
+    o = fetch_ohlc_smart(symbol, tf, 250)
     if not o or len(o["close"]) < 60:
         return None
 
@@ -290,35 +359,42 @@ def mtf_summary(symbol):
     r15 = analyze_signal(symbol, "15m")
     r1h = analyze_signal(symbol, "1h")
     r4h = analyze_signal(symbol, "4h")
+    r1d = analyze_signal(symbol, "1d")   # 🆕 macro TF
 
-    weights = {"15m": 0.25, "1h": 0.35, "4h": 0.40}
+    weights = {"15m": 0.15, "1h": 0.25, "4h": 0.35, "1d": 0.25}
     total = 0
-    if r15: total += r15["net_score"] * weights["15m"]
-    if r1h: total += r1h["net_score"] * weights["1h"]
-    if r4h: total += r4h["net_score"] * weights["4h"]
+    total_w = 0
+    for tf_key, res in [("15m", r15), ("1h", r1h), ("4h", r4h), ("1d", r1d)]:
+        if res:
+            w = weights[tf_key]
+            total += res["net_score"] * w
+            total_w += w
+    if total_w > 0:
+        total = total / total_w
 
-    signals = [s["signal"] for s in (r15, r1h, r4h) if s]
-    all_buy = len(signals) == 3 and all(s.startswith("BUY") for s in signals)
-    all_sell = len(signals) == 3 and all(s.startswith("SELL") for s in signals)
+    tfs_list = [r15, r1h, r4h, r1d]
+    tfs_valid = [s for s in tfs_list if s]
+    signals = [s["signal"] for s in tfs_valid]
+    buy_count = sum(1 for s in signals if s.startswith("BUY"))
+    sell_count = sum(1 for s in signals if s.startswith("SELL"))
+    n_valid = len(signals)
+    all_buy = n_valid >= 3 and buy_count == n_valid
+    all_sell = n_valid >= 3 and sell_count == n_valid
 
-    # 🆕 وتوی حجم مرده: اگر ۲+ تایم‌فریم حجم < 0.3x داشتند
-    dead_vol_count = sum(1 for tf in (r15, r1h, r4h)
-                         if tf and tf["indicators"]["vol_ratio"] < 0.3)
+    dead_vol_count = sum(1 for tf in tfs_list if tf and tf["indicators"]["vol_ratio"] < 0.3)
     dead_market = dead_vol_count >= 2
 
-    # 🆕 گیت ضدپامپ تجمیعی
-    gates_active = sum(1 for tf in (r15, r1h, r4h) if tf and tf.get("anti_pump_active"))
+    gates_active = sum(1 for tf in tfs_list if tf and tf.get("anti_pump_active"))
 
-    # 🆕 RSI اشباع تجمیعی
-    rsi_overbought = sum(1 for tf in (r15, r1h, r4h)
+    rsi_overbought = sum(1 for tf in tfs_list
                          if tf and tf["indicators"]["rsi"] >= 75)
 
     if dead_market:
         overall, label = "NEUTRAL", "⏸ بازار مرده — حجم بسیار پایین"
     elif all_buy and total >= 40 and gates_active == 0:
-        overall, label = "BUY_STRONG", "🚀 خرید قوی — هم‌سویی ۳ تایم‌فریم"
+        overall, label = "BUY_STRONG", "🚀 خرید قوی — هم‌سویی اکثریت تایم‌فریم‌ها (3+)"
     elif all_sell and total <= -40 and gates_active == 0:
-        overall, label = "SELL_STRONG", "🔻 فروش قوی — هم‌سویی ۳ تایم‌فریم"
+        overall, label = "SELL_STRONG", "🔻 فروش قوی — هم‌سویی اکثریت تایم‌فریم‌ها (3+)"
     elif total >= 30 and gates_active <= 1 and rsi_overbought == 0:
         overall, label = "BUY", "خرید"
     elif total <= -30:
@@ -351,7 +427,7 @@ def mtf_summary(symbol):
         "gates_active": gates_active,
         "dead_market": dead_market,
         "rsi_overbought_tfs": rsi_overbought,
-        "timeframes": {"short_15m": r15, "medium_1h": r1h, "long_4h": r4h}
+        "timeframes": {"short_15m": r15, "medium_1h": r1h, "long_4h": r4h, "macro_1d": r1d}
     }
 
 _scan_cache = {"time": 0, "data": []}
