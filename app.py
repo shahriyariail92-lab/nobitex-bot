@@ -2508,6 +2508,85 @@ def check_alerts(state):
         print(f"alert err: {e}", flush=True)
 
 
+
+def check_alerts_smart(state):
+    """Smart alerts: MACD, BB Squeeze, Regime change."""
+    try:
+        alerts = PriceAlert.query.filter_by(is_active=True).all()
+        if not alerts:
+            return
+        smart_types = {"macd_bullish", "macd_bearish", "bb_squeeze", "regime_up", "regime_down"}
+        smart_alerts = [a for a in alerts if a.alert_type in smart_types]
+        if not smart_alerts:
+            return
+        now = time.time()
+
+        adv_data = None
+        regime_data = None
+
+        for alert in smart_alerts:
+            if now - alert.last_triggered < alert.cooldown_sec:
+                continue
+
+            triggered = False
+            msg = ""
+
+            if alert.alert_type in ("macd_bullish", "macd_bearish", "bb_squeeze"):
+                if adv_data is None and ADVISOR_AVAILABLE and advisor_analyze:
+                    try:
+                        adv_data = advisor_analyze("BTCUSDT", entry_price=None, tf_key="1h") or {}
+                    except Exception as _e:
+                        print(f"[smart] advisor err: {_e}", flush=True)
+                        adv_data = {}
+                ind = adv_data.get("indicators", {}) if isinstance(adv_data, dict) else {}
+
+                if alert.alert_type == "macd_bullish":
+                    ml = ind.get("macd"); ms = ind.get("macd_signal")
+                    if ml is not None and ms is not None and ml > ms and ml > 0:
+                        triggered = True
+                        msg = f"📈 MACD صعودی BTC (1H): line={round(ml,2)} > signal={round(ms,2)}"
+                elif alert.alert_type == "macd_bearish":
+                    ml = ind.get("macd"); ms = ind.get("macd_signal")
+                    if ml is not None and ms is not None and ml < ms and ml < 0:
+                        triggered = True
+                        msg = f"📉 MACD نزولی BTC (1H): line={round(ml,2)} < signal={round(ms,2)}"
+                elif alert.alert_type == "bb_squeeze":
+                    bb_u = ind.get("bb_upper"); bb_l = ind.get("bb_lower"); bb_m = ind.get("bb_middle")
+                    print(f"[bb_squeeze] id={alert.id} u={bb_u} l={bb_l} m={bb_m}", flush=True)
+                    if bb_u and bb_l and bb_m and bb_m > 0:
+                        bbw = (bb_u - bb_l) / bb_m * 100
+                        thr = alert.threshold if alert.threshold > 0 else 3.0
+                        print(f"[bb_squeeze] bbw={bbw:.2f}% thr={thr}%", flush=True)
+                        if bbw <= thr:
+                            triggered = True
+                            msg = f"📊 BB Squeeze BTC: عرض باند {round(bbw,2)}% ≤ {thr}%"
+
+            elif alert.alert_type in ("regime_up", "regime_down"):
+                if regime_data is None and btc_swing_engine is not None:
+                    try:
+                        regime_data, _ = btc_swing_engine.get_btc_daily_regime()
+                    except Exception as _e:
+                        print(f"[smart] regime err: {_e}", flush=True)
+                        regime_data = "unknown"
+                if alert.alert_type == "regime_up" and regime_data == "up":
+                    triggered = True
+                    msg = "🟢 رژیم BTC به صعودی تغییر کرد (Close > EMA200)"
+                elif alert.alert_type == "regime_down" and regime_data == "down":
+                    triggered = True
+                    msg = "🔴 رژیم BTC به نزولی تغییر کرد (Close < EMA200)"
+
+            if triggered:
+                add_log(f"🔔 SMART ALERT: {msg}")
+                send_bale(msg)
+                alert.last_triggered = now
+                if getattr(alert, "one_shot", True):
+                    alert.is_active = False
+                    add_log(f"✅ آلارم #{alert.id} (smart) پس از شلیک غیرفعال شد")
+                db.session.commit()
+    except Exception as e:
+        print(f"[smart] check_alerts_smart err: {e}", flush=True)
+
+
 def alert_loop():
     time.sleep(15)
     while True:
@@ -2516,6 +2595,7 @@ def alert_loop():
                 st = get_state()
                 if st and st.is_active:
                     check_alerts(st)
+                    check_alerts_smart(st)
                     print(f"[alert_loop] cycle checked at {time.strftime('%H:%M:%S')}", flush=True)
                 else:
                     print(f"[alert_loop] state inactive or missing", flush=True)
