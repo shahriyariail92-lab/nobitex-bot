@@ -707,13 +707,13 @@ function renderAdvisorModal(d) {
                         setupT === 'RANGE' ? 'محدوده رِنج (در کارت بعدی)' :
                         setupT === 'WAIT' ? 'سطوح پیشنهادی (در صورت تغییر روند)' :
                         'سطوح ورود لانگ (SL پایین / TP بالا)';
-    if (d.setup_type !== 'RANGE' && d.levels && d.levels.sl > 0) { html += `<div class="glass-card" style="border-right:3px solid #F59E0B;">
+    if (d.setup_type !== 'RANGE' && d.levels && d.levels.sl > 0) { if (d.setup_type !== 'RANGE' && d.levels && d.levels.sl > 0) { html += `<div class="glass-card" style="border-right:3px solid #F59E0B;">
         <div style="font-size:12px; color:#F59E0B; margin-bottom:10px;">${levelsTitle}</div>
         <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;"><span>حد ضرر (SL):</span><span style="color:#EF4444; font-weight:bold;">$${fmt(d.levels.sl)}</span></div>
         <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;"><span>هدف اول (TP1):</span><span style="color:#10B981; font-weight:bold;">$${fmt(d.levels.tp1)}</span></div>
         <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;"><span>هدف دوم (TP2):</span><span style="color:#10B981; font-weight:bold;">$${fmt(d.levels.tp2)}</span></div>
         <div style="display:flex; justify-content:space-between; font-size:13px;"><span>هدف سوم (TP3):</span><span style="color:#10B981; font-weight:bold;">$${fmt(d.levels.tp3)}</span></div>
-    </div>`; }
+    </div>`; } }
         // 🆕 R:R + Position Sizing
     const rr_raw = d.levels?.risk_reward_raw || 0;
     const rr_net = d.levels?.risk_reward_net || 0;
