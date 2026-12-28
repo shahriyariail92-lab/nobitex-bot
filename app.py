@@ -2663,9 +2663,16 @@ def alerts_delete(aid):
 
 @app.route('/files/<filename>')
 def files_download(filename):
-    ALLOWED = ('app.py', 'app.js', 'signals_engine.py', 'asset_advisor.py',
-               'btc_swing_engine.py', 'btc_reversal_engine.py',
-               'index.html', 'style.css', 'chart.umd.min.js')
+    ALLOWED = (
+    'app.py', 'app.js', 'signals_engine.py', 'asset_advisor.py',
+    'btc_swing_engine.py', 'btc_reversal_engine.py',
+    'index.html', 'style.css', 'chart.umd.min.js',
+    'requirements.txt', 'weekly_report.py', 'backup_db.sh',
+    'strategy_pro.py', 'backtest_swing.py', 'backtest_pro.py',
+    'backtest_short_btc.py', 'backtest_reversal_hunter.py',
+    'backtest_bottom_fisher.py', 'backtest_short.py',
+    'technicalist_pro_v72.py',
+)
     if filename not in ALLOWED:
         return jsonify({"error": "not allowed"}), 403
     return send_from_directory('/root/nobitex-bot', filename, as_attachment=True)
