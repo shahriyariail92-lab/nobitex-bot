@@ -146,7 +146,8 @@ function renderCryptoList(filter, searchText) {
                     </div>
                 </div>
                 <div style="display:flex; gap:6px; margin-top:8px;">
-                    <button onclick="event.stopPropagation(); openSignalDetail('${coin.name}USDT')" style="flex:1; padding:6px; font-size:11px; border-radius:6px; border:1px solid #06B6D4; background:rgba(6,182,212,0.15); color:#06B6D4; font-family:Tahoma; cursor:pointer;">🔍 تحلیل 4 تایم‌فریم</button>
+                    <button onclick="event.stopPropagation(); openAdvisor('${coin.name}USDT')" style="flex:1; padding:6px; font-size:11px; border-radius:6px; border:1px solid #8B5CF6; background:rgba(139,92,246,0.15); color:#8B5CF6; font-family:Tahoma; cursor:pointer;">🧠 تحلیل حرفه‌ای</button>
+                    <button onclick="event.stopPropagation(); openSignalDetail('${coin.name}USDT')" style="flex:1; padding:6px; font-size:11px; border-radius:6px; border:1px solid #06B6D4; background:rgba(6,182,212,0.15); color:#06B6D4; font-family:Tahoma; cursor:pointer;">🔍 سیگنال 4TF</button>
                     <button onclick="event.stopPropagation(); openChart('BINANCE:${coin.name}USDT', '${coin.name}', ${coin.current_price}, '')" style="flex:1; padding:6px; font-size:11px; border-radius:6px; border:1px solid #3B82F6; background:rgba(59,130,246,0.15); color:#3B82F6; font-family:Tahoma; cursor:pointer;">📈 چارت</button>
                 </div>
             </div>`;
@@ -649,7 +650,7 @@ function renderAdvisorModal(d) {
             ℹ️ <b>حالت مشاوره:</b> این تحلیل فقط برای <b>دارایی‌های اسپات (Long / نگهداری / خروج)</b> است — ربات سیگنال شورت (Short) صادر نمی‌کند.
         </div>`;
     }
-    if (d.range_veto_active) {
+    if (d.range_veto_active && d.setup_type !== 'RANGE') {
         advisorBanners += `<div class="glass-card" style="background:rgba(245,158,11,0.15); border:1px solid #F59E0B; font-size:12px; color:#FBBF24; font-weight:bold;">
             ⏸ گیت ضد رِنج فعال است: ${(d.range_veto_reasons || []).join(' · ')} — ورود جدید توصیه نمی‌شود.
         </div>`;
@@ -659,7 +660,26 @@ function renderAdvisorModal(d) {
             ${d.conflict_warning}
         </div>`;
     }
-    let html = advisorBanners + `<div class="glass-card" style="background:rgba(6,182,212,0.1); border-right:4px solid ${d.recommendation_color};">
+    let setupBanner = '';
+    if (d.setup_type) {
+        const stColor = d.setup_color || '#64748B';
+        setupBanner = `<div class="glass-card" style="background:${stColor}22; border:2px solid ${stColor}; text-align:center;">
+            <div style="font-size:11px; color:#94A3B8;">وضعیت بازار</div>
+            <div style="font-size:18px; font-weight:bold; color:${stColor}; margin:6px 0;">${d.setup_label_fa || '⏸'}</div>
+            <div style="font-size:11px; color:#CBD5E1;">${d.setup_reason || ''}</div>
+        </div>`;
+        if (d.setup_type === 'SHORT') {
+            setupBanner += `<div class="glass-card" style="background:rgba(239,68,68,0.12); border:1px solid #EF4444; font-size:11px; color:#FCA5A5; line-height:1.8;">
+                ⚠️ <b>توجه:</b> شورت فقط اطلاعاتی است — ربات زنده فعلاً فقط لانگ اسپات معامله می‌کند (PAPER).
+            </div>`;
+        }
+        if (d.setup_type === 'RANGE') {
+            setupBanner += `<div class="glass-card" style="background:rgba(245,158,11,0.12); border:1px solid #F59E0B; font-size:11px; color:#FBBF24; line-height:1.8;">
+                ⏸ <b>بازار رِنج:</b> بهتر است از ورود خودداری کنید تا شکست معتبر با حجم رخ دهد.
+            </div>`;
+        }
+    }
+    let html = setupBanner + advisorBanners + `<div class="glass-card" style="background:rgba(6,182,212,0.1); border-right:4px solid ${d.recommendation_color};">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
             <div><div style="font-size:11px; color:#94A3B8;">قیمت فعلی</div><div style="font-size:22px; font-weight:bold; color:#E2E8F0;">$${fmt(cur)}</div></div>
             ${pnlStr ? `<div style="text-align:left;"><div style="font-size:11px; color:#94A3B8;">سود/ضرر شما (ورود $${fmt(d.entry_price)})</div><div style="font-size:22px; font-weight:bold; color:${pnlColor};">${pnlStr}</div></div>` : ''}
@@ -682,21 +702,26 @@ function renderAdvisorModal(d) {
         <div style="position:relative; height:300px;"><canvas id="advisor-chart"></canvas></div>
     </div>`;
     const isBearishAdvice = (d.recommendation === 'SELL' || d.recommendation === 'REDUCE' || d.score <= -20);
-    const levelsTitle = isBearishAdvice ? 'سطوح مدیریت پوزیشن لانگ (خروج/کاهش)' : 'سطوح پیشنهادی ورود (Long)';
-    html += `<div class="glass-card" style="border-right:3px solid #F59E0B;">
+    const setupT = d.setup_type || 'WAIT';
+    const levelsTitle = setupT === 'SHORT' ? 'سطوح ورود شورت (SL بالا / TP پایین)' :
+                        setupT === 'RANGE' ? 'محدوده رِنج (در کارت بعدی)' :
+                        setupT === 'WAIT' ? 'سطوح پیشنهادی (در صورت تغییر روند)' :
+                        'سطوح ورود لانگ (SL پایین / TP بالا)';
+    if (d.setup_type !== 'RANGE' && d.levels && d.levels.sl > 0) { html += `<div class="glass-card" style="border-right:3px solid #F59E0B;">
         <div style="font-size:12px; color:#F59E0B; margin-bottom:10px;">${levelsTitle}</div>
         <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;"><span>حد ضرر (SL):</span><span style="color:#EF4444; font-weight:bold;">$${fmt(d.levels.sl)}</span></div>
         <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;"><span>هدف اول (TP1):</span><span style="color:#10B981; font-weight:bold;">$${fmt(d.levels.tp1)}</span></div>
         <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;"><span>هدف دوم (TP2):</span><span style="color:#10B981; font-weight:bold;">$${fmt(d.levels.tp2)}</span></div>
         <div style="display:flex; justify-content:space-between; font-size:13px;"><span>هدف سوم (TP3):</span><span style="color:#10B981; font-weight:bold;">$${fmt(d.levels.tp3)}</span></div>
-    </div>`;
+    </div>`; }
         // 🆕 R:R + Position Sizing
     const rr_raw = d.levels?.risk_reward_raw || 0;
     const rr_net = d.levels?.risk_reward_net || 0;
     const sl_v = d.levels?.sl || 0;
     const cur_v = d.current_price || 0;
-    const isBearishAdviceRR = (d.recommendation === 'SELL' || d.recommendation === 'REDUCE' || d.score <= -20);
-    if (isBearishAdviceRR) {
+    const setupTypeRR = d.setup_type || 'WAIT';
+    const hasLevelsRR = (setupTypeRR === 'LONG' || setupTypeRR === 'SHORT') && rr_raw > 0 && sl_v > 0;
+    if (!hasLevelsRR && setupTypeRR !== 'RANGE') {
         html += `<div class="glass-card" style="border-right:3px solid #F97316;">
             <div style="font-size:12px; color:#F97316; margin-bottom:8px;">🎯 توصیه اجرایی (اسپات)</div>
             <div style="font-size:12px; color:#CBD5E1; line-height:1.9;">
@@ -750,7 +775,32 @@ function renderAdvisorModal(d) {
         }
         html += `</div>`;
     }
-if (d.patterns && d.patterns.length) {
+if (setupTypeRR === 'RANGE' && d.range_bounds) {
+        const rb = d.range_bounds;
+        html += `<div class="glass-card" style="border-right:3px solid #F59E0B;">
+            <div style="font-size:12px; color:#F59E0B; margin-bottom:10px;">📏 محدوده رِنج</div>
+            <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;">
+                <span>حمایت (خرید):</span>
+                <span style="color:#10B981; font-weight:bold;">$${fmt(rb.support)}</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;">
+                <span>مقاومت (فروش):</span>
+                <span style="color:#EF4444; font-weight:bold;">$${fmt(rb.resistance)}</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;">
+                <span>وسط:</span>
+                <span style="color:#94A3B8;">$${fmt(rb.mid)}</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; font-size:13px;">
+                <span>عرض رِنج:</span>
+                <span style="color:#F59E0B; font-weight:bold;">${rb.width_pct}%</span>
+            </div>
+            <div style="font-size:11px; color:#94A3B8; margin-top:8px; line-height:1.8;">
+                💡 استراتژی رِنج: خرید نزدیک حمایت، فروش نزدیک مقاومت با حجم کوچک. در صورت شکست با حجم، از رِنج خارج شوید.
+            </div>
+        </div>`;
+    }
+    if (d.patterns && d.patterns.length) {
         html += `<div class="glass-card" style="border-right:3px solid #8B5CF6;"><div style="font-size:12px; color:#8B5CF6; margin-bottom:10px;"><i class="fas fa-shapes"></i> الگوهای شناسایی‌شده</div>`;
         d.patterns.forEach(p => {
             const p_color = p.type === 'bullish' ? '#10B981' : p.type === 'bearish' ? '#EF4444' : '#F59E0B';
