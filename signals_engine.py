@@ -485,15 +485,24 @@ def list_tradable_coins():
         return []
     coins = []
     for sym, info in stats.items():
-        if not sym.endswith('-usdt'): continue
+        if not sym.endswith('-usdt'):
+            continue
         try:
             vol = float(info.get('volumeDst') or 0)
-            if vol < 50000: continue
-            coins.append({"symbol": sym.replace('-usdt','').upper() + "USDT",
-                          "name": sym.replace('-usdt','').upper(),
-                          "price": float(info.get('latest') or 0),
-                          "change_24h": float(info.get('dayChange') or 0),
-                          "volume_usdt": vol})
-        except Exception: continue
+            if vol < 1000:  # 🆕 relaxed from 50000 (includes low-vol coins like JASMY)
+                continue
+            latest = float(info.get('latest') or 0)
+            if latest <= 0:
+                continue
+            coins.append({
+                "symbol": sym.replace('-usdt', '').upper() + "USDT",
+                "name": sym.replace('-usdt', '').upper(),
+                "price": latest,
+                "change_24h": float(info.get('dayChange') or 0),
+                "volume_usdt": vol,
+            })
+        except Exception:
+            continue
     coins.sort(key=lambda x: x['volume_usdt'], reverse=True)
-    return coins[:60]
+    # 🆕 return all coins (was [:60])
+    return coins
