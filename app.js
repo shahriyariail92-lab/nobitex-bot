@@ -313,6 +313,7 @@ function fetchDashboardStats(){
         });
         fetchWalletDetails(false);
         fetchRiskDashboard();
+        fetchCorrelationMatrix();
     }).catch(()=>{ const d=document.getElementById('dash-wallet-bal'); if(d && d.innerText.includes('در حال دریافت')){ d.innerText='خطا در دریافت'; d.style.color='#EF4444'; } });
 }
 function triggerGlobalStop(){
@@ -1032,6 +1033,77 @@ async function fetchRiskDashboard() {
     c.innerHTML = html;
   } catch (e) {
     c.innerHTML = `<p style="color:#EF4444; font-size:12px;">خطا در دریافت داشبورد ریسک</p>`;
+  }
+}
+
+
+
+
+// ================= 🆕 Correlation Matrix =================
+async function fetchCorrelationMatrix() {
+  const c = document.getElementById('correlation-card-body');
+  if (!c) return;
+  try {
+    const r = await safeFetch(`${API_URL}/correlation_matrix`, {}, 20000);
+    const d = await r.json();
+    if (d.error) { c.innerHTML = `<p style="color:#EF4444;">خطا: ${d.error}</p>`; return; }
+    const assets = d.assets || [];
+    const matrix = d.matrix || {};
+    if (!assets.length) {
+      c.innerHTML = `<p style="color:#94A3B8; text-align:center; font-size:12px;">داده کافی برای محاسبه همبستگی نیست</p>`;
+      return;
+    }
+
+    let table = '<table style="width:100%; border-collapse:separate; border-spacing:3px; font-size:11px;" dir="ltr">';
+    table += '<tr><th style="padding:4px;"></th>';
+    for (const a of assets) table += `<th style="padding:4px; color:#CBD5E1; font-weight:bold;">${a}</th>`;
+    table += '</tr>';
+
+    for (const a of assets) {
+      table += `<tr><td style="padding:4px; color:#CBD5E1; font-weight:bold;">${a}</td>`;
+      for (const b of assets) {
+        const v = matrix[a]?.[b] ?? 0;
+        let bg = '#1E293B', txt = '#64748B';
+        if (a === b) { bg = '#334155'; txt = '#94A3B8'; }
+        else if (v >= 0.85) { bg = '#7F1D1D'; txt = '#FEE2E2'; }
+        else if (v >= 0.7) { bg = '#92400E'; txt = '#FED7AA'; }
+        else if (v >= 0.4) { bg = '#1E3A5F'; txt = '#93C5FD'; }
+        else if (v >= 0) { bg = '#064E3B'; txt = '#6EE7B7'; }
+        else if (v >= -0.3) { bg = '#1F2937'; txt = '#9CA3AF'; }
+        else { bg = '#4C1D95'; txt = '#C4B5FD'; }
+        table += `<td style="padding:7px 4px; text-align:center; background:${bg}; color:${txt}; font-weight:bold; border-radius:5px;">${v.toFixed(2)}</td>`;
+      }
+      table += '</tr>';
+    }
+    table += '</table>';
+
+    let html = table;
+    // Legend
+    html += `<div style="margin-top:10px; font-size:10px; color:#94A3B8; line-height:1.9; display:flex; flex-wrap:wrap; gap:8px;">
+      <span><span style="display:inline-block; width:10px; height:10px; background:#7F1D1D; border-radius:2px;"></span> ≥0.85 خطر</span>
+      <span><span style="display:inline-block; width:10px; height:10px; background:#92400E; border-radius:2px;"></span> 0.7-0.85 بالا</span>
+      <span><span style="display:inline-block; width:10px; height:10px; background:#1E3A5F; border-radius:2px;"></span> 0.4-0.7 متوسط</span>
+      <span><span style="display:inline-block; width:10px; height:10px; background:#064E3B; border-radius:2px;"></span> 0-0.4 پایین</span>
+      <span><span style="display:inline-block; width:10px; height:10px; background:#4C1D95; border-radius:2px;"></span> منفی (پوشش)</span>
+    </div>`;
+
+    if (d.warnings && d.warnings.length) {
+      html += `<div style="margin-top:10px; padding:8px; background:rgba(239,68,68,0.15); border:1px solid #EF4444; border-radius:6px; font-size:11px; color:#FCA5A5; line-height:1.8;">
+        ${d.warnings.join('<br>')}
+      </div>`;
+    }
+    if (d.active_positions && d.active_positions.length) {
+      html += `<div style="margin-top:8px; font-size:11px; color:#94A3B8;">
+        📌 پوزیشن باز فعلی: <b style="color:#10B981;">${d.active_positions.join(', ')}</b>
+      </div>`;
+    }
+    html += `<div style="margin-top:8px; font-size:10px; color:#64748B; text-align:center;">
+      محاسبه با Pearson correlation روی ${d.days_used} روز اخیر · کش ۱ ساعته
+    </div>`;
+
+    c.innerHTML = html;
+  } catch (e) {
+    c.innerHTML = `<p style="color:#EF4444; font-size:12px;">خطا در دریافت همبستگی</p>`;
   }
 }
 

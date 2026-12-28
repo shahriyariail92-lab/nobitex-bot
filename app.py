@@ -2777,6 +2777,106 @@ def risk_dashboard():
             pass
         return jsonify({"error": str(e)}), 500
 
+
+
+# ═══════════════════════════════════════
+# 🆕 Correlation Matrix
+# ═══════════════════════════════════════
+_corr_cache = {"time": 0, "data": None}
+_CORR_TTL = 3600
+_CORR_DEFAULT_SYMS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "XRPUSDT"]
+
+
+def _pearson_corr(x, y):
+    n = min(len(x), len(y))
+    if n < 10:
+        return 0.0
+    xs = x[-n:]; ys = y[-n:]
+    mx = sum(xs) / n; my = sum(ys) / n
+    num = sum((a - mx) * (b - my) for a, b in zip(xs, ys))
+    dx = sum((a - mx) ** 2 for a in xs) ** 0.5
+    dy = sum((b - my) ** 2 for b in ys) ** 0.5
+    if dx == 0 or dy == 0:
+        return 0.0
+    return num / (dx * dy)
+
+
+@app.route('/correlation_matrix', methods=['GET'])
+def api_correlation_matrix():
+    global _corr_cache
+    now = time.time()
+    if now - _corr_cache["time"] < _CORR_TTL and _corr_cache["data"]:
+        return jsonify(_corr_cache["data"])
+
+    symbols_arg = request.args.get('symbols')
+    if symbols_arg:
+        symbols = [normalize_symbol(s.strip()) for s in symbols_arg.split(',') if s.strip()]
+    else:
+        symbols = _CORR_DEFAULT_SYMS
+
+    # Fetch daily data
+    returns = {}
+    try:
+        from signals_engine import fetch_ohlc_smart as _fos
+    except Exception:
+        _fos = None
+
+    for sym in symbols:
+        try:
+            o = _fos(sym, 1440, 60) if _fos else None
+            if not o or len(o.get("close", [])) < 20:
+                continue
+            closes = o["close"]
+            rets = [(closes[i] - closes[i-1]) / closes[i-1] for i in range(1, len(closes))]
+            if len(rets) >= 15:
+                returns[sym.replace("USDT", "")] = rets
+        except Exception as e:
+            print(f"corr fetch err {sym}: {e}", flush=True)
+
+    assets = list(returns.keys())
+    matrix = {}
+    for a in assets:
+        matrix[a] = {}
+        for b in assets:
+            if a == b:
+                matrix[a][b] = 1.0
+            else:
+                matrix[a][b] = round(_pearson_corr(returns[a], returns[b]), 2)
+
+    # High-correlation pairs
+    high_pairs = []
+    for i, a in enumerate(assets):
+        for b in assets[i+1:]:
+            c = matrix[a][b]
+            if c >= 0.8:
+                high_pairs.append({"pair": f"{a}/{b}", "corr": c})
+
+    warnings = []
+    if high_pairs:
+        top = high_pairs[:3]
+        warnings.append("⚠️ همبستگی بالا: " + " · ".join(f"{p['pair']} ({p['corr']:.2f})" for p in top))
+
+    # Active position (context)
+    active_positions = []
+    try:
+        s = get_state()
+        if s and s.in_position and s.active_symbol:
+            active_positions.append(s.active_symbol.replace("USDT", ""))
+    except Exception:
+        pass
+
+    result = {
+        "assets": assets,
+        "matrix": matrix,
+        "days_used": 60,
+        "high_pairs": high_pairs,
+        "warnings": warnings,
+        "active_positions": active_positions,
+        "computed_at": int(now),
+    }
+    _corr_cache = {"time": now, "data": result}
+    return jsonify(result)
+
 # ================= Bootstrap =================
 threads_lock = threading.Lock()
 threads_started = False
