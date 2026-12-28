@@ -570,11 +570,19 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
 
     # حالت Breakout
     breakout_mode = False
-    if near_res and a > 0:
+    if near_res and a > 0 and direction != "short":
         res_room_atr = (near_res - cur) / a
         if res_room_atr < 1.5:
             breakout_mode = True
             reasons.append({"type": "bull", "text": f"🎯 حالت Breakout: مقاومت {round(near_res, 6)} فقط {round(res_room_atr, 1)} ATR بالاتر"})
+
+    # 🆕 breakdown_mode for SHORT (mirror)
+    breakdown_mode = False
+    if direction == "short" and near_sup and a > 0:
+        sup_room_atr = (cur - near_sup) / a
+        if sup_room_atr < 1.5:
+            breakdown_mode = True
+            reasons.append({"type": "bear", "text": f"🎯 حالت Breakdown: حمایت {round(near_sup, 6)} فقط {round(sup_room_atr, 1)} ATR پایین‌تر"})
 
     # محاسبه SL/TP بر اساس direction (long / short / range)
     if direction == "short":
@@ -643,7 +651,14 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
         rr_raw = 0
         rr_net = 0
 
-    if breakout_mode:
+    if direction == "short":
+        if rr_net >= 1.2:
+            rec, rec_label, rec_color = "SHORT", "🔴 ستاپ شورت — ورود فروش", "#EF4444"
+        elif breakdown_mode:
+            rec, rec_label, rec_color = "WAIT", "⏸ منتظر شکست حمایت بمانید", "#F59E0B"
+        else:
+            rec, rec_label, rec_color = "WAIT", "⏸ R:R ضعیف — ورود توصیه نمی‌شود", "#F59E0B"
+    elif breakout_mode:
         rec, rec_label, rec_color = "BREAKOUT_WATCH", "🎯 آماده شکست — منتظر تایید بمانید", "#06B6D4"
     elif rr_net < 1.0 and score > 0:
         rec, rec_label, rec_color = "HOLD", "⏸ R:R ضعیف — ورود توصیه نمی‌شود", "#F59E0B"
@@ -711,7 +726,20 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
             action_label = "⏸ نگه دارید و منتظر باشید"
             action_color = "#F59E0B"
     else:
-        if breakout_mode:
+        if direction == "short":
+            if rr_net >= 1.2:
+                action = "SHORT_ENTRY"
+                action_label = f"🔴 ورود شورت ~${round(cur, 6)} | SL ${round(sl, 6)} | TP1 ${round(tp1, 6)}"
+                action_color = "#EF4444"
+            elif breakdown_mode and near_sup:
+                action = "WAIT_BREAKDOWN"
+                action_label = f"⏸ منتظر شکست حمایت ${round(near_sup, 6)} با حجم ۲x بمانید"
+                action_color = "#06B6D4"
+            else:
+                action = "WAIT_RR"
+                action_label = "⏸ R:R ضعیف — منتظر پولبک/شرایط بهتر بمانید"
+                action_color = "#F59E0B"
+        elif breakout_mode:
             action = "WAIT_BREAKOUT"
             action_label = f"⏸ منتظر کلوز بالای ${round(near_res, 6)} با حجم ۲x بمانید"
             action_color = "#06B6D4"
@@ -733,7 +761,7 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
             action_color = "#F59E0B"
 
     retest_plan = None
-    if breakout_mode and near_res:
+    if breakout_mode and near_res and direction != "short":
         retest_plan = {
             "trigger": f"کلوز بالای ${round(near_res, 6)} با حجم > 2x",
             "entry_zone": f"${round(near_res, 6)} - ${round(near_res + a*0.3, 6)}",
