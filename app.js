@@ -27,6 +27,7 @@ function switchPage(pageId, btnElement) {
     if (pageId === 'wallet-page') fetchWalletDetails();
     if (pageId === 'dashboard-stats-page' || pageId === 'dashboard-page') { fetchDashboardStats(); fetchHomeStatus(); }
     if (pageId === 'journal-page') fetchBotTrades(1, currentJournalBot);
+    if (pageId === 'psychology-page') fetchPsychologyReport();
     if (pageId === 'dashboard-page') fetchHomeStatus();
 }
 
@@ -1105,6 +1106,83 @@ async function fetchCorrelationMatrix() {
   } catch (e) {
     c.innerHTML = `<p style="color:#EF4444; font-size:12px;">خطا در دریافت همبستگی</p>`;
   }
+}
+
+
+
+
+// ================= 🆕 Psychology Tilt Score =================
+async function fetchPsychologyReport() {
+  const c = document.getElementById('psychology-tilt-body');
+  if (!c) return;
+  try {
+    const r = await safeFetch(`${API_URL}/psychology_report`, {}, 10000);
+    const d = await r.json();
+    if (d.error) { c.innerHTML = `<p style="color:#EF4444;">خطا: ${d.error}</p>`; return; }
+
+    const score = d.tilt_score || 0;
+    const color = d.suggested_action_color || '#10B981';
+    const circumference = 2 * Math.PI * 50;
+    const offset = circumference - (score / 100) * circumference;
+
+    let html = `
+      <div style="position:relative; width:140px; height:140px; margin:0 auto 10px;">
+        <svg width="140" height="140" style="transform:rotate(-90deg);">
+          <circle cx="70" cy="70" r="50" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="12"/>
+          <circle cx="70" cy="70" r="50" fill="none" stroke="${color}" stroke-width="12"
+            stroke-dasharray="${circumference}" stroke-dashoffset="${offset}"
+            stroke-linecap="round" style="transition:stroke-dashoffset .5s;"/>
+        </svg>
+        <div style="position:absolute; top:0; left:0; width:100%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center;">
+          <div style="font-size:28px; font-weight:bold; color:${color};">${score}</div>
+          <div style="font-size:10px; color:#94A3B8;">از ۱۰۰</div>
+        </div>
+      </div>
+      <div style="padding:10px; border-radius:8px; background:${color}22; border:1px solid ${color}; margin-bottom:10px;">
+        <div style="font-size:13px; font-weight:bold; color:${color};">${d.suggested_action_label || '—'}</div>
+      </div>`;
+
+    if (d.warnings && d.warnings.length) {
+      html += `<div style="text-align:right; padding:10px; background:rgba(239,68,68,0.08); border-radius:8px; margin-bottom:10px;">
+        <div style="font-size:11px; color:#EF4444; font-weight:bold; margin-bottom:6px;">⚠️ هشدارها</div>
+        ${d.warnings.map(w => `<div style="font-size:11px; color:#FCA5A5; line-height:1.8; margin-bottom:3px;">${w.msg}</div>`).join('')}
+      </div>`;
+    }
+
+    if (d.suggested_action === 'STOP_NOW') {
+      html += `<button class="btn-primary" style="width:100%; background:linear-gradient(90deg,#EF4444,#B91C1C); margin-bottom:10px;" onclick="psychologyStopBot()">
+        🛑 توقف فوری ربات
+      </button>`;
+    }
+
+    if (d.recent_trades && d.recent_trades.length) {
+      html += `<div style="text-align:right; padding:10px; background:rgba(255,255,255,0.03); border-radius:8px;">
+        <div style="font-size:11px; color:#94A3B8; margin-bottom:6px;">📜 معاملات اخیر</div>
+        ${d.recent_trades.slice(0,5).map(t => {
+          const c2 = t.outcome === 'WIN' ? '#10B981' : '#EF4444';
+          return `<div style="display:flex; justify-content:space-between; font-size:11px; color:#CBD5E1; padding:3px 0; border-bottom:1px solid rgba(255,255,255,0.03);">
+            <span>${t.symbol} <span style="color:#64748B;">${t.date}</span></span>
+            <span style="color:${c2}; font-weight:bold;">${t.pnl >= 0 ? '+' : ''}${t.pnl}%</span>
+          </div>`;
+        }).join('')}
+      </div>`;
+    } else {
+      html += `<div style="font-size:11px; color:#94A3B8; padding:10px;">هنوز معامله‌ای ثبت نشده — Tilt Score صفر است</div>`;
+    }
+    c.innerHTML = html;
+  } catch (e) {
+    c.innerHTML = `<p style="color:#EF4444; font-size:12px;">خطا در دریافت گزارش روانشناسی</p>`;
+  }
+}
+
+async function psychologyStopBot() {
+  if (!confirm('ربات و همه‌ی سشن‌ها متوقف شوند؟')) return;
+  try {
+    await fetch(`${API_URL}/global_stop`, { method: 'POST' });
+    alert('✅ ربات متوقف شد');
+    fetchPsychologyReport();
+    fetchRobotLogs();
+  } catch (e) { alert('خطا'); }
 }
 
 

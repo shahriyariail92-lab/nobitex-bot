@@ -2884,6 +2884,96 @@ def api_correlation_matrix():
     _corr_cache = {"time": now, "data": result}
     return jsonify(result)
 
+
+
+# ═══════════════════════════════════════
+# 🆕 Psychology Report (Tilt Score)
+# ═══════════════════════════════════════
+@app.route('/psychology_report', methods=['GET'])
+def psychology_report():
+    try:
+        state = get_state()
+        if state is None:
+            return jsonify({"error": "no_state"}), 500
+
+        recent = TradeHistory.query.order_by(TradeHistory.id.desc()).limit(10).all()
+        trades_data = []
+        for t in recent:
+            trades_data.append({
+                "symbol": t.symbol,
+                "type": t.trade_type,
+                "pnl": round(t.pnl_percent or 0, 2),
+                "date": t.date,
+                "outcome": "WIN" if (t.pnl_percent or 0) > 0 else "LOSS"
+            })
+
+        tilt = 0
+        warnings = []
+        consec = state.consecutive_losses or 0
+        daily_trades = state.daily_trades_count or 0
+        max_daily = MAX_DAILY_TRADES
+        last_trade_ts = state.last_trade_time or 0
+        now_ts = time.time()
+
+        # Consecutive losses
+        if consec >= 3:
+            tilt += 30
+            warnings.append({"msg": f"⚠️ {consec} باخت متوالی — ریسک Tilt بالا", "severity": "critical"})
+        elif consec == 2:
+            tilt += 20
+            warnings.append({"msg": f"⚠️ {consec} باخت متوالی", "severity": "high"})
+        elif consec == 1:
+            tilt += 8
+            warnings.append({"msg": "یک باخت اخیر", "severity": "low"})
+
+        # Daily trades
+        if daily_trades >= max_daily:
+            tilt += 25
+            warnings.append({"msg": f"⛔ {daily_trades}/{max_daily} معامله امروز — سقف پر شده", "severity": "critical"})
+        elif daily_trades >= max_daily * 0.75:
+            tilt += 15
+            warnings.append({"msg": f"⚠️ {daily_trades}/{max_daily} معامله امروز — نزدیک سقف", "severity": "medium"})
+
+        # Revenge trading
+        if last_trade_ts and consec > 0 and (now_ts - last_trade_ts) < 1800:
+            tilt += 20
+            warnings.append({"msg": "⚠️ معامله اخیر پس از باخت — ریسک Revenge Trading", "severity": "high"})
+        elif last_trade_ts and consec > 0 and (now_ts - last_trade_ts) < 3600:
+            tilt += 10
+            warnings.append({"msg": "معامله اخیر کمتر از ۱ ساعت پس از باخت", "severity": "low"})
+
+        tilt = min(100, tilt)
+
+        if tilt >= 70:
+            level, action, action_label, action_color = "CRITICAL", "STOP_NOW", "🛑 همین الان معامله را متوقف کنید", "#EF4444"
+        elif tilt >= 45:
+            level, action, action_label, action_color = "HIGH", "COOL_DOWN", "⏸ حداقل ۳۰ دقیقه استراحت کنید", "#F97316"
+        elif tilt >= 20:
+            level, action, action_label, action_color = "MED", "CAUTION", "⚠️ با احتیاط ادامه دهید — حجم را کم کنید", "#F59E0B"
+        else:
+            level, action, action_label, action_color = "CALM", "CONTINUE", "✅ وضعیت روانی سالم", "#10B981"
+
+        return jsonify({
+            "tilt_score": tilt,
+            "tilt_level": level,
+            "suggested_action": action,
+            "suggested_action_label": action_label,
+            "suggested_action_color": action_color,
+            "consecutive_losses": consec,
+            "daily_trades_count": daily_trades,
+            "max_daily_trades": max_daily,
+            "daily_pnl_percent": round(state.daily_pnl_percent or 0, 2),
+            "recent_trades": trades_data,
+            "warnings": warnings,
+            "in_position": state.in_position or False,
+        })
+    except Exception as e:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        return jsonify({"error": str(e)}), 500
+
 # ================= Bootstrap =================
 threads_lock = threading.Lock()
 threads_started = False
