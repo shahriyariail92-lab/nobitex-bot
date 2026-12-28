@@ -360,6 +360,41 @@ def fetch_ohlc(symbol, resolution, limit=250):
 # ═══════════════════════════════════════════
 # تحلیل جامع
 # ═══════════════════════════════════════════
+
+
+def _classify_setup(score, adx_v, atr_pct, cur, e50, e200, rsi_v):
+    """
+    Classify market setup: LONG / SHORT / RANGE / WAIT
+    Returns (type, label_fa, color, reason, confidence_0_100, direction)
+    """
+    # 1) RANGE: no clear trend OR dead market
+    if adx_v < 20 or atr_pct < 0.8:
+        reasons = []
+        if adx_v < 20: reasons.append(f"ADX {adx_v:.1f} < 20")
+        if atr_pct < 0.8: reasons.append(f"ATR {atr_pct:.2f}% < 0.8%")
+        return ("RANGE", "🔵 بازار رِنج - بدون جهت", "#F59E0B",
+                " · ".join(reasons), 60, "range")
+
+    # 2) LONG setup
+    if cur > e200 and e50 and e50 > e200 and score >= 15 and rsi_v < 75:
+        conf = min(100, 50 + abs(int(score)) + (10 if adx_v >= 30 else 5))
+        return ("LONG", "🟢 ستاپ لانگ - ورود خرید", "#10B981",
+                f"قیمت>EMA200 · EMA50>EMA200 · امتیاز {score:+.0f} · ADX {adx_v:.1f}",
+                conf, "long")
+
+    # 3) SHORT setup
+    if cur < e200 and e50 and e50 < e200 and score <= -15 and rsi_v > 25:
+        conf = min(100, 50 + abs(int(score)) + (10 if adx_v >= 30 else 5))
+        return ("SHORT", "🔴 ستاپ شورت - ورود فروش", "#EF4444",
+                f"قیمت<EMA200 · EMA50<EMA200 · امتیاز {score:+.0f} · ADX {adx_v:.1f}",
+                conf, "short")
+
+    # 4) WAIT
+    return ("WAIT", "⏸ منتظر سیگنال بهتر", "#64748B",
+            f"شرایط کافی نیست (امتیاز {score:+.0f}, ADX {adx_v:.1f})",
+            30, "wait")
+
+
 def analyze_asset(symbol, entry_price=None, tf_key="1h"):
     tf = TF_MAP.get(tf_key, 60)
     o = fetch_ohlc(symbol, tf, 250)
@@ -508,6 +543,20 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
     net = bull - bear
     score = round(net / max(total, 1) * 100, 1) if total > 0 else 0
 
+    # 🆕 تشخیص ستاپ بازار (LONG / SHORT / RANGE / WAIT)
+    setup_type, setup_label, setup_color, setup_reason, setup_conf, direction = _classify_setup(
+        score, adx_v, atr_pct, cur, e50, e200, rsi_v
+    )
+    range_bounds = None
+    if setup_type == "RANGE" and near_sup and near_res and near_res > near_sup:
+        range_bounds = {
+            "support": round(near_sup, 8),
+            "resistance": round(near_res, 8),
+            "mid": round((near_sup + near_res) / 2, 8),
+            "width_pct": round((near_res - near_sup) / cur * 100, 2) if cur > 0 else 0,
+        }
+
+
     # گیت ضد رِنج
     range_veto = []
     if adx_v < 20:
@@ -527,46 +576,72 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
             breakout_mode = True
             reasons.append({"type": "bull", "text": f"🎯 حالت Breakout: مقاومت {round(near_res, 6)} فقط {round(res_room_atr, 1)} ATR بالاتر"})
 
-    # محاسبه SL/TP (A3 fixed)
-    if breakout_mode:
-        sl = cur - a * 1.5
-        if near_sup and near_sup < cur and (cur - near_sup) > a * 0.5:
-            sl = max(sl, near_sup - a * 0.3)
-        measured_move = (near_res - swing_low) if (swing_low and near_res and near_res > swing_low) else a * 2.0
-        tp1 = near_res + measured_move * 0.5
-        tp2 = near_res + measured_move * 1.0
-        tp3 = near_res + measured_move * 1.5
-    else:
-        sl = cur - a * 1.8
-        if near_sup and near_sup < cur and (cur - near_sup) > a * 0.5:
-            sl = max(sl, near_sup - a * 0.3)
-        tp1_base = cur + a * 1.5
-        if near_res and near_res > cur:
-            res_room_atr = (near_res - cur) / a
-            if res_room_atr >= 1.2:
-                tp1 = min(tp1_base, near_res - a * 0.2)
+    # محاسبه SL/TP بر اساس direction (long / short / range)
+    if direction == "short":
+        sl = cur + a * 1.8
+        if near_res and near_res > cur and (near_res - cur) > a * 0.5:
+            sl = min(sl, near_res + a * 0.3)
+        tp1 = cur - a * 1.5
+        if near_sup and near_sup < cur:
+            sup_room_atr = (cur - near_sup) / a
+            if sup_room_atr >= 1.5:
+                pass
+            elif sup_room_atr >= 0.8:
+                tp1 = max(near_sup + a * 0.2, cur - a * 1.5)
             else:
-                tp1 = max(tp1_base, cur + a * 1.2)
+                tp1 = cur - a * 0.8
+        tp2 = cur - a * 3.0
+        tp3 = cur - a * 5.0
+        max_tp1 = cur - a * 0.8
+        if tp1 > max_tp1:
+            tp1 = max_tp1
+    elif direction == "range":
+        sl = 0
+        tp1 = 0
+        tp2 = 0
+        tp3 = 0
+    else:
+        if breakout_mode:
+            sl = cur - a * 1.5
+            if near_sup and near_sup < cur and (cur - near_sup) > a * 0.5:
+                sl = max(sl, near_sup - a * 0.3)
+            measured_move = (near_res - swing_low) if (swing_low and near_res and near_res > swing_low) else a * 2.0
+            tp1 = near_res + measured_move * 0.5
+            tp2 = near_res + measured_move * 1.0
+            tp3 = near_res + measured_move * 1.5
         else:
-            tp1 = tp1_base
-        tp2 = cur + a * 3.0
-        tp3 = cur + a * 5.0
-
-    # تضمین حداقل TP1 بدون تناقض با مقاومت
-    min_tp1 = cur + a * 0.8
-    if tp1 < min_tp1:
-        candidate = cur + a * 1.2
-        if near_res and near_res > cur and not breakout_mode:
-            tp1 = min(candidate, near_res - a * 0.1)
-            if tp1 < min_tp1:
-                tp1 = min_tp1
-        else:
-            tp1 = candidate
-
-    risk_dist = abs(cur - sl)
-    reward_dist = abs(tp1 - cur)
-    rr_raw = (reward_dist / risk_dist) if risk_dist > 0 else 0
-    rr_net = ((reward_dist - cur * 0.007) / risk_dist) if risk_dist > 0 else 0
+            sl = cur - a * 1.8
+            if near_sup and near_sup < cur and (cur - near_sup) > a * 0.5:
+                sl = max(sl, near_sup - a * 0.3)
+            tp1_base = cur + a * 1.5
+            if near_res and near_res > cur:
+                res_room_atr = (near_res - cur) / a
+                if res_room_atr >= 1.2:
+                    tp1 = min(tp1_base, near_res - a * 0.2)
+                else:
+                    tp1 = max(tp1_base, cur + a * 1.2)
+            else:
+                tp1 = tp1_base
+            tp2 = cur + a * 3.0
+            tp3 = cur + a * 5.0
+        min_tp1 = cur + a * 0.8
+        if tp1 < min_tp1:
+            candidate = cur + a * 1.2
+            if near_res and near_res > cur and not breakout_mode:
+                tp1 = min(candidate, near_res - a * 0.1)
+                if tp1 < min_tp1:
+                    tp1 = min_tp1
+            else:
+                tp1 = candidate
+    
+    if direction in ("long", "short") and sl > 0 and tp1 > 0:
+        risk_dist = abs(cur - sl)
+        reward_dist = abs(tp1 - cur)
+        rr_raw = (reward_dist / risk_dist) if risk_dist > 0 else 0
+        rr_net = ((reward_dist - cur * 0.007) / risk_dist) if risk_dist > 0 else 0
+    else:
+        rr_raw = 0
+        rr_net = 0
 
     if breakout_mode:
         rec, rec_label, rec_color = "BREAKOUT_WATCH", "🎯 آماده شکست — منتظر تایید بمانید", "#06B6D4"
@@ -583,6 +658,16 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
     else:
         rec, rec_label, rec_color = "SELL", "🔻 فروش — خروج توصیه می‌شود", "#EF4444"
 
+
+    # 🆕 RANGE/WAIT: recommendation must be WAIT (no new entry)
+    if setup_type == "RANGE":
+        rec = "WAIT"
+        rec_label = "⏸ بازار رِنج — منتظر شکست معتبر بمانید"
+        rec_color = "#F59E0B"
+    elif setup_type == "WAIT":
+        rec = "WAIT"
+        rec_label = "⏸ منتظر سیگنال بهتر بمانید"
+        rec_color = "#64748B"
     # 🆕 تشخیص تضاد الگو و سیگنال (تأییدشده و در انتظار)
     conflict_warning = None
     bull_all = [p for p in patterns if p.get("type") == "bullish"]
@@ -680,7 +765,14 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
     chart_n = min(120, len(c))
     return {
         "symbol": symbol, "timeframe": tf_key, "current_price": cur,
-        "advisor_mode": "spot_long_management",
+        "advisor_mode": "full_analysis",
+        "setup_type": setup_type,
+        "setup_label_fa": setup_label,
+        "setup_color": setup_color,
+        "setup_reason": setup_reason,
+        "setup_confidence": setup_conf,
+        "direction": direction,
+        "range_bounds": range_bounds,
         "conflict_warning": conflict_warning,
         "is_short_signal": False,
         "range_veto_active": bool(range_veto),
@@ -707,7 +799,8 @@ def analyze_asset(symbol, entry_price=None, tf_key="1h"):
             "supertrend": st, "volume_ratio": round(vr, 2), "obv_trend": obv_t,
         },
         "levels": {
-            "sl": round(sl, 8), "tp1": round(tp1, 8), "tp2": round(tp2, 8), "tp3": round(tp3, 8),
+            "sl": round(sl, 8) if sl > 0 else 0, "tp1": round(tp1, 8) if tp1 > 0 else 0, "tp2": round(tp2, 8) if tp2 > 0 else 0, "tp3": round(tp3, 8) if tp3 > 0 else 0,
+            "direction": direction,
             "risk_reward_raw": round(rr_raw, 2), "risk_reward_net": round(rr_net, 2),
             "support_levels": sup_clusters, "resistance_levels": res_clusters,
             "fibonacci": fibs, "swing_high": round(swing_high, 8) if swing_high else None,
