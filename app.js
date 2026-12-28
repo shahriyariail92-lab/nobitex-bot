@@ -312,6 +312,7 @@ function fetchDashboardStats(){
             const e=document.getElementById(id); if(e){ e.className=on?'badge online':'badge offline'; e.innerText=on?'فعال':'خاموش'; }
         });
         fetchWalletDetails(false);
+        fetchRiskDashboard();
     }).catch(()=>{ const d=document.getElementById('dash-wallet-bal'); if(d && d.innerText.includes('در حال دریافت')){ d.innerText='خطا در دریافت'; d.style.color='#EF4444'; } });
 }
 function triggerGlobalStop(){
@@ -935,6 +936,103 @@ async function deleteAlert(id) {
     await fetch(`${API_URL}/alerts/delete/${id}`, {method: 'POST'});
     fetchAlerts();
   } catch (e) { alert('خطا'); }
+}
+
+
+
+
+// ================= 🆕 Risk Management Dashboard =================
+async function fetchRiskDashboard() {
+  const c = document.getElementById('risk-dashboard-body');
+  if (!c) return;
+  try {
+    const r = await safeFetch(`${API_URL}/risk_dashboard`, {}, 10000);
+    const d = await r.json();
+    if (d.error) {
+      c.innerHTML = `<p style="color:#EF4444; font-size:12px;">خطا: ${d.error}</p>`;
+      return;
+    }
+    const daily_used = d.daily_loss_used_pct || 0;
+    const daily_bar_color = daily_used >= 80 ? '#EF4444' : daily_used >= 50 ? '#F59E0B' : '#10B981';
+    const ror = d.risk_of_ruin_pct;
+    const ror_color = ror === null ? '#64748B' : ror >= 50 ? '#EF4444' : ror >= 10 ? '#F59E0B' : '#10B981';
+    const ror_text = ror === null ? '—' : `${Number(ror).toFixed(1)}%`;
+    const rf = d.recovery_factor;
+    const rf_color = rf === null ? '#64748B' : rf >= 2 ? '#10B981' : rf >= 1 ? '#F59E0B' : '#EF4444';
+    const rf_text = rf === null ? '—' : Number(rf).toFixed(2);
+
+    let html = `
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+        <div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:10px;">
+          <div style="font-size:11px; color:#94A3B8;">موجودی فعلی</div>
+          <div style="font-size:16px; font-weight:bold; color:#3B82F6;">$${Number(d.equity).toFixed(2)}</div>
+        </div>
+        <div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:10px;">
+          <div style="font-size:11px; color:#94A3B8;">پوزیشن باز</div>
+          <div style="font-size:16px; font-weight:bold; color:${d.open_positions > 0 ? '#F59E0B' : '#64748B'};">${d.open_positions}</div>
+        </div>
+      </div>
+      <div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:10px; margin-bottom:10px;">
+        <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:6px;">
+          <span>ضرر روزانه</span>
+          <span style="font-weight:bold; color:${d.daily_pnl_percent < 0 ? '#EF4444' : (d.daily_pnl_percent > 0 ? '#10B981' : '#64748B')};">${d.daily_pnl_percent === 0 ? '0' : (d.daily_pnl_percent > 0 ? '+' : '') + d.daily_pnl_percent}%</span>
+        </div>
+        <div style="background:rgba(255,255,255,0.08); height:8px; border-radius:4px; overflow:hidden;">
+          <div style="background:${daily_bar_color}; height:100%; width:${Math.min(100, daily_used)}%; transition:width .3s;"></div>
+        </div>
+        <div style="font-size:10px; color:#94A3B8; margin-top:4px;" dir="rtl">استفاده از حد <span dir="ltr">${Math.abs(d.daily_loss_limit)}%</span>: <span dir="ltr">${daily_used}%</span></div>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+        <div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:10px;">
+          <div style="font-size:11px; color:#94A3B8;">PnL هفتگی</div>
+          <div style="font-size:14px; font-weight:bold; color:${d.weekly_pnl < 0 ? '#EF4444' : (d.weekly_pnl > 0 ? '#10B981' : '#64748B')};">${d.weekly_pnl === 0 ? '0' : (d.weekly_pnl > 0 ? '+' : '') + d.weekly_pnl}%</div>
+        </div>
+        <div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:10px;">
+          <div style="font-size:11px; color:#94A3B8;">حداکثر افت (DD)</div>
+          <div style="font-size:14px; font-weight:bold; color:${d.max_drawdown_pct > 0 ? '#EF4444' : '#64748B'};">${d.max_drawdown_pct > 0 ? '-' + d.max_drawdown_pct : '0'}%</div>
+        </div>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+        <div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:10px;">
+          <div style="font-size:11px; color:#94A3B8;">Recovery Factor</div>
+          <div style="font-size:14px; font-weight:bold; color:${rf_color};">${rf_text}</div>
+        </div>
+        <div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:10px;">
+          <div style="font-size:11px; color:#94A3B8;">Risk of Ruin</div>
+          <div style="font-size:14px; font-weight:bold; color:${ror_color};">${ror_text}</div>
+        </div>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+        <div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:10px;">
+          <div style="font-size:11px; color:#94A3B8;">معاملات امروز</div>
+          <div style="font-size:14px; font-weight:bold; color:${d.daily_trades_count >= d.max_daily_trades * 0.75 ? '#F59E0B' : '#CBD5E1'};"><span dir="ltr">${d.daily_trades_count} / ${d.max_daily_trades}</span></div>
+        </div>
+        <div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:10px;">
+          <div style="font-size:11px; color:#94A3B8;">باخت متوالی</div>
+          <div style="font-size:14px; font-weight:bold; color:${d.consecutive_losses >= 2 ? '#EF4444' : '#CBD5E1'};"><span dir="ltr">${d.consecutive_losses} / ${d.max_consecutive_losses}</span></div>
+        </div>
+      </div>`;
+
+    if (d.total_trades > 0) {
+      html += `<div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:10px; margin-bottom:10px;">
+        <div style="font-size:11px; color:#94A3B8; margin-bottom:6px;">آمار کل (${d.total_trades} معامله)</div>
+        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; font-size:11px;">
+          <div><span style="color:#94A3B8;">WR:</span> <b style="color:#10B981;">${d.win_rate}%</b></div>
+          <div><span style="color:#94A3B8;">PF:</span> <b style="color:#3B82F6;">${d.profit_factor}</b></div>
+          <div><span style="color:#94A3B8;">Exp:</span> <b style="color:${d.expectancy_pct < 0 ? '#EF4444' : (d.expectancy_pct > 0 ? '#10B981' : '#64748B')};">${d.expectancy_pct === 0 ? '0' : (d.expectancy_pct > 0 ? '+' : '') + d.expectancy_pct}%</b></div>
+        </div>
+      </div>`;
+    }
+    if (d.psychology_flags && d.psychology_flags.length > 0) {
+      html += `<div style="background:rgba(239,68,68,0.1); border:1px solid #EF4444; border-radius:8px; padding:10px;">
+        <div style="font-size:12px; color:#EF4444; font-weight:bold; margin-bottom:6px;">⚠️ هشدارهای روانشناسی</div>
+        ${d.psychology_flags.map(f => `<div style="font-size:11px; color:#FCA5A5; margin-bottom:4px; line-height:1.7;">${f.msg}</div>`).join('')}
+      </div>`;
+    }
+    c.innerHTML = html;
+  } catch (e) {
+    c.innerHTML = `<p style="color:#EF4444; font-size:12px;">خطا در دریافت داشبورد ریسک</p>`;
+  }
 }
 
 
