@@ -16,7 +16,7 @@ Bug fixes over v8.1:
 """
 
 import os, time, threading, requests, json, websocket, base64, io, math
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from functools import wraps
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
@@ -2669,6 +2669,113 @@ def files_download(filename):
     if filename not in ALLOWED:
         return jsonify({"error": "not allowed"}), 403
     return send_from_directory('/root/nobitex-bot', filename, as_attachment=True)
+
+
+
+@app.route('/risk_dashboard', methods=['GET'])
+def risk_dashboard():
+    try:
+        state = get_state()
+        if state is None:
+            return jsonify({"error": "no_state"}), 500
+
+        equity = get_account_balance(False)
+        daily_pnl = state.daily_pnl_percent or 0.0
+        daily_limit = DAILY_DRAWDOWN_LIMIT
+        daily_used_pct = min(100.0, abs(daily_pnl) / abs(daily_limit) * 100) if daily_limit else 0
+        consec_losses = state.consecutive_losses or 0
+        max_consec = MAX_CONSECUTIVE_LOSSES
+        daily_trades = state.daily_trades_count or 0
+        max_daily = MAX_DAILY_TRADES
+
+        # Weekly PnL
+        week_ago_dt = datetime.now(timezone.utc) - timedelta(days=7)
+        week_ago_str = week_ago_dt.strftime("%Y-%m-%d")
+        week_trades = TradeHistory.query.filter(TradeHistory.date >= week_ago_str).all()
+        weekly_pnl = sum(t.pnl_percent or 0.0 for t in week_trades)
+
+        # All-time stats
+        all_trades = TradeHistory.query.order_by(TradeHistory.id.asc()).all()
+        total = len(all_trades)
+        wins = [t for t in all_trades if (t.pnl_percent or 0) > 0]
+        losses = [t for t in all_trades if (t.pnl_percent or 0) <= 0]
+        wr = (len(wins) / total * 100) if total > 0 else 0
+        avg_win = (sum(t.pnl_percent for t in wins) / len(wins)) if wins else 0
+        avg_loss = (abs(sum(t.pnl_percent for t in losses)) / len(losses)) if losses else 0
+        gp = sum(t.pnl_percent for t in wins)
+        gl = abs(sum(t.pnl_percent for t in losses))
+        pf = (gp / gl) if gl > 0 else (float('inf') if gp > 0 else 0)
+        expectancy_pct = (sum(t.pnl_percent or 0 for t in all_trades) / total) if total else 0
+
+        # Drawdown from closed-trade sequence
+        cum = 0.0; peak = 0.0; max_dd = 0.0
+        for t in all_trades:
+            cum += (t.pnl_percent or 0)
+            peak = max(peak, cum)
+            dd = peak - cum
+            max_dd = max(max_dd, dd)
+        total_return = sum(t.pnl_percent or 0 for t in all_trades)
+        recovery = round(total_return / max_dd, 2) if max_dd > 0 else None
+
+        # Risk of Ruin (rough formula)
+        risk_per_trade_pct = RISK_PER_TRADE_PERCENT * 100
+        ruin_threshold = 50
+        ror_pct = None
+        if total > 0 and wr > 0 and avg_loss > 0:
+            p = wr / 100.0
+            q = 1 - p
+            R = avg_win / avg_loss if avg_loss > 0 else 0
+            edge = p * R - q
+            units = ruin_threshold / risk_per_trade_pct
+            if edge <= 0:
+                ror_pct = 100.0
+            else:
+                ratio = q / p if p > 0 else 1
+                ror_pct = min(100.0, (ratio ** units) * 100) if ratio < 1 else min(100.0, 100.0 * (q * 0.9))
+        # Psychology flags
+        flags = []
+        now_ts = time.time()
+        if consec_losses >= 2:
+            flags.append({"type": "revenge", "msg": f"⚠️ {consec_losses} باخت متوالی — ریسک Revenge Trading", "severity": "high"})
+        if daily_trades >= max_daily * 0.75:
+            flags.append({"type": "overtrading", "msg": f"⚠️ {daily_trades}/{max_daily} معامله امروز — نزدیک سقف", "severity": "med"})
+        if daily_used_pct >= 70:
+            flags.append({"type": "daily_limit", "msg": f"⚠️ {round(daily_used_pct)}% از حد ضرر روزانه استفاده شده", "severity": "high"})
+        if state.last_trade_time and (now_ts - state.last_trade_time) < 1800 and consec_losses > 0:
+            flags.append({"type": "cool_down", "msg": "⚠️ معامله اخیر پس از باخت — ۳۰ دقیقه استراحت", "severity": "med"})
+
+        open_positions = 1 if (state.in_position or False) else 0
+
+        return jsonify({
+            "equity": round(equity, 2),
+            "open_positions": open_positions,
+            "in_position": state.in_position or False,
+            "daily_pnl_percent": round(daily_pnl, 2),
+            "daily_loss_limit": daily_limit,
+            "daily_loss_used_pct": round(daily_used_pct, 1),
+            "weekly_pnl": round(weekly_pnl, 2),
+            "consecutive_losses": consec_losses,
+            "max_consecutive_losses": max_consec,
+            "daily_trades_count": daily_trades,
+            "max_daily_trades": max_daily,
+            "total_trades": total,
+            "win_rate": round(wr, 1),
+            "profit_factor": round(pf, 2) if pf != float('inf') else "inf",
+            "expectancy_pct": round(expectancy_pct, 2),
+            "avg_win_pct": round(avg_win, 2),
+            "avg_loss_pct": round(avg_loss, 2),
+            "max_drawdown_pct": round(max_dd, 2),
+            "recovery_factor": recovery,
+            "risk_of_ruin_pct": round(ror_pct, 2) if ror_pct is not None else None,
+            "psychology_flags": flags,
+            "paper_mode": PAPER_TRADE_MODE,
+        })
+    except Exception as e:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        return jsonify({"error": str(e)}), 500
 
 # ================= Bootstrap =================
 threads_lock = threading.Lock()
