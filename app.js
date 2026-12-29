@@ -598,12 +598,51 @@ function renderSignalModal(d) {
         ${renderTF('میان‌مدت (۱ ساعته)', d.timeframes.medium_1h)}
         ${renderTF('بلندمدت (۴ ساعته)', d.timeframes.long_4h)}
         ${renderTF('کلان (۱ روزه)', d.timeframes.macro_1d)}
+        <div id="signal-winrate-card" class="glass-card" style="border-right:3px solid #8B5CF6;">
+            <div style="font-size:11px; color:#8B5CF6; text-align:center;">
+                <i class="fas fa-spinner fa-spin"></i> در حال دریافت آمار تاریخی...
+            </div>
+        </div>
         <div class="glass-card" style="text-align:center;">
             <a href="https://www.tradingview.com/chart/?symbol=BINANCE:${d.symbol}" target="_blank" style="color:#06B6D4; text-decoration:none; font-size:13px;">
                 <i class="fas fa-chart-line"></i> مشاهده چارت TradingView
             </a>
         </div>`;
     body.innerHTML = html;
+
+    const setupType = (d.overall || '').startsWith('BUY') ? 'LONG' :
+                      (d.overall || '').startsWith('SELL') ? 'SHORT' : 'NEUTRAL';
+    safeFetch(`${API_URL}/signals/winrate/${setupType}?days=30`, {}, 5000)
+        .then(r => r.json())
+        .then(wr => {
+            const el = document.getElementById('signal-winrate-card');
+            if (!el) return;
+            if (wr.error) {
+                el.innerHTML = `<div style="font-size:11px; color:#EF4444; text-align:center;">خطا در آمار</div>`;
+                return;
+            }
+            if (wr.has_data) {
+                const color = wr.win_rate >= 55 ? '#10B981' : wr.win_rate >= 45 ? '#F59E0B' : '#EF4444';
+                el.innerHTML = `
+                    <div style="font-size:12px; color:#8B5CF6; margin-bottom:8px;">📊 عملکرد تاریخی ستاپ ${setupType} (${wr.days} روز)</div>
+                    <div style="display:flex; justify-content:space-between; font-size:13px;">
+                        <span>نرخ برد:</span>
+                        <span style="color:${color}; font-weight:bold;">${wr.win_rate}%</span>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; font-size:11px; color:#94A3B8; margin-top:6px;">
+                        <span>${wr.wins} برد</span>
+                        <span>${wr.losses} باخت</span>
+                        <span>از ${wr.total} سیگنال</span>
+                    </div>`;
+            } else {
+                el.innerHTML = `<div style="font-size:11px; color:#64748B; text-align:center; padding:8px;">
+                    📊 داده تاریخی کافی نیست (${wr.total}/5 سیگنال)</div>`;
+            }
+        })
+        .catch(() => {
+            const el = document.getElementById('signal-winrate-card');
+            if (el) el.innerHTML = `<div style="font-size:11px; color:#64748B; text-align:center;">آمار در دسترس نیست</div>`;
+        });
 }
 
 // ================= 🆕 Advisor =================

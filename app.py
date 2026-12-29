@@ -1302,6 +1302,9 @@ def try_open_movers_position(state, movers_cache):
         size = math.floor(size * 1e6) / 1e6
         if size * cur_price < MIN_TRADE_USDT:
             continue
+        log_signal_record(symbol=sym, signal="BUY",
+                          setup_type="MOVERS", score=65.0,
+                          price=cur_price, source='bot')
         res_order = execute_nobitex_order("buy", size, cur_price, symbol_override=sym)
         if res_order.get("success") and res_order.get("filled", 0) > DUST:
             state.active_symbol = sym
@@ -1319,6 +1322,7 @@ def try_open_movers_position(state, movers_cache):
             state.partial_pnl_usdt = 0.0
             state.buy_fee_paid = res_order["filled"] * cur_price * FEE_PERCENT / 100
             db.session.commit()
+            mark_signal_traded(sym)
             add_log(f"✅ OPEN {sym} | Entry={round(cur_price, 6)} | SL={round(sl, 6)} | TP1={round(tp1, 6)} | Size={round(size, 6)}")
             send_bale(f"✅ {sym} LONG باز شد | ورود: {round(cur_price, 4)} | SL: {round(sl, 4)}")
             return True
@@ -1426,6 +1430,10 @@ def btc_swing_step(state):
     if entry <= sl:
         return
 
+    log_signal_record(symbol="BTCUSDT", signal="BUY",
+                      setup_type="SWING", score=70.0,
+                      price=entry, source='bot', check_after_hours=48)
+
     balance = get_account_balance(False)
     risk_amt = balance * 0.015
     risk_unit = entry - sl
@@ -1458,6 +1466,7 @@ def btc_swing_step(state):
         state.buy_fee_paid = filled * entry * FEE_PERCENT / 100
         state.position_engine = "btc_swing"
         db.session.commit()
+        mark_signal_traded("BTCUSDT")
         add_log(f"✅ BTC_SWING OPEN | Entry={round(entry,2)} | SL={round(sl,2)} | TP1={round(setup['tp1'],2)} | TP2={round(setup['tp2'],2)} | ATR={round(setup['atr'],2)}")
         send_bale(f"✅ BTC_SWING LONG باز شد | ورود: {round(entry,2)} | SL: {round(sl,2)} | TP2: {round(setup['tp2'],2)}")
 
@@ -1562,6 +1571,10 @@ def btc_reversal_step(state):
     if risk <= 0:
         return
 
+    log_signal_record(symbol="BTCUSDT", signal="BUY",
+                      setup_type="REVERSAL", score=75.0,
+                      price=entry, source='bot', check_after_hours=72)
+
     balance = get_account_balance(False)
     risk_amt = balance * 0.010
     qty = risk_amt / risk
@@ -1593,6 +1606,7 @@ def btc_reversal_step(state):
         state.buy_fee_paid = filled * entry * FEE_PERCENT / 100
         state.position_engine = "btc_reversal"
         db.session.commit()
+        mark_signal_traded("BTCUSDT")
         add_log(f"✅ BTC_REVERSAL OPEN | Entry={round(entry,2)} | SL={round(sl,2)} | TP={round(tp,2)} | Risk=${round(risk_amt,2)}")
         send_bale(f"✅ BTC_REVERSAL LONG باز شد | ورود: {round(entry,2)} | SL: {round(sl,2)} | TP: {round(tp,2)}")
 
@@ -1750,6 +1764,9 @@ def bot_logic_loop():
                             continue
                         sl = cur_price - atr * SL_ATR_MULT
                         tp1 = cur_price + (cur_price - sl) * TP1_R_MULT
+                        log_signal_record(symbol=current_symbol, signal="BUY",
+                                          setup_type="LONG", score=60.0,
+                                          price=cur_price, source='bot')
                         res = find_resistance(current_symbol, cur_price, 60, 100)
                         if res and (res - cur_price) < 1.2 * atr:
                             if time.time() - last_log_time > 60:
@@ -1791,6 +1808,7 @@ def bot_logic_loop():
                                     state.partial_pnl_usdt = 0.0
                                     state.buy_fee_paid = res_order["filled"] * cur_price * FEE_PERCENT / 100
                                     db.session.commit()
+                                    mark_signal_traded(current_symbol)
                                     add_log(f"✅ OPEN {current_symbol} | Entry={round(cur_price, 6)} | SL={round(sl, 6)} | TP1={round(tp1, 6)}")
                                     send_bale(f"✅ {current_symbol} LONG باز شد")
                     else:
@@ -2379,7 +2397,23 @@ def api_signals_scan():
     if not SIGNALS_ENGINE_AVAILABLE:
         return jsonify({"error": "signals_engine not loaded"}), 500
     try:
-        return jsonify(sig_scan())
+        results = sig_scan()
+        try:
+            for r in results or []:
+                if r.get("overall") in ("BUY_STRONG", "SELL_STRONG"):
+                    log_signal_record(
+                        symbol=r.get("symbol", ""),
+                        signal=r.get("overall"),
+                        setup_type="LONG" if r.get("overall", "").startswith("BUY") else "SHORT",
+                        score=r.get("total_score", 0),
+                        price=r.get("price", 0),
+                        source='signal_engine',
+                        check_after_hours=24,
+                        dedupe_minutes=120,
+                    )
+        except Exception as le:
+            print(f"scan log err: {le}", flush=True)
+        return jsonify(results)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -2974,6 +3008,200 @@ def psychology_report():
             pass
         return jsonify({"error": str(e)}), 500
 
+
+
+# ═══════════════════════════════════════
+# 🆕 Phase 2B-5: Signal History (Tilt Analytics)
+# ═══════════════════════════════════════
+class SignalRecord(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    symbol = db.Column(db.String(20), index=True)
+    signal = db.Column(db.String(20))
+    setup_type = db.Column(db.String(20))
+    score = db.Column(db.Float)
+    price_at_signal = db.Column(db.Float)
+    timestamp = db.Column(db.Float, index=True)
+    source = db.Column(db.String(20), default='bot')
+    traded = db.Column(db.Boolean, default=False)
+    trade_id = db.Column(db.Integer, nullable=True)
+    outcome = db.Column(db.String(20), nullable=True)
+    outcome_price = db.Column(db.Float, nullable=True)
+    outcome_pct = db.Column(db.Float, nullable=True)
+    outcome_time = db.Column(db.Float, nullable=True)
+    check_after_hours = db.Column(db.Integer, default=24)
+
+
+def log_signal_record(symbol, signal, setup_type, score, price,
+                      traded=False, trade_id=None, source='bot',
+                      check_after_hours=24, dedupe_minutes=30):
+    try:
+        sym = normalize_symbol(symbol)
+        now = time.time()
+        recent = SignalRecord.query.filter(
+            SignalRecord.symbol == sym,
+            SignalRecord.signal == signal,
+            SignalRecord.timestamp > now - dedupe_minutes * 60
+        ).first()
+        if recent:
+            return recent.id
+        rec = SignalRecord(
+            symbol=sym, signal=signal, setup_type=setup_type,
+            score=score, price_at_signal=price, timestamp=now,
+            traded=traded, trade_id=trade_id, source=source,
+            check_after_hours=check_after_hours,
+        )
+        db.session.add(rec)
+        db.session.commit()
+        return rec.id
+    except Exception as e:
+        print(f"log_signal err: {e}", flush=True)
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        return None
+
+
+def mark_signal_traded(symbol, trade_id=None, window_minutes=5):
+    try:
+        sym = normalize_symbol(symbol)
+        recent = SignalRecord.query.filter(
+            SignalRecord.symbol == sym,
+            SignalRecord.traded == False,
+            SignalRecord.timestamp > time.time() - window_minutes * 60
+        ).order_by(SignalRecord.id.desc()).first()
+        if recent:
+            recent.traded = True
+            if trade_id:
+                recent.trade_id = trade_id
+            db.session.commit()
+            return True
+    except Exception as e:
+        print(f"mark_traded err: {e}", flush=True)
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+    return False
+
+
+FEE_THRESHOLD_PCT = 0.7
+
+
+def signal_outcome_loop():
+    time.sleep(120)
+    while True:
+        try:
+            with app.app_context():
+                now = time.time()
+                pending = SignalRecord.query.filter(
+                    SignalRecord.outcome.is_(None),
+                    SignalRecord.timestamp + SignalRecord.check_after_hours * 3600 < now
+                ).limit(50).all()
+                updated = 0
+                for sig in pending:
+                    cur = get_current_price(sig.symbol)
+                    if cur <= 0:
+                        continue
+                    if sig.signal.startswith("BUY"):
+                        pct = (cur - sig.price_at_signal) / sig.price_at_signal * 100
+                        outcome = "WIN" if pct > FEE_THRESHOLD_PCT else "LOSS"
+                    elif sig.signal.startswith("SELL"):
+                        pct = (sig.price_at_signal - cur) / sig.price_at_signal * 100
+                        outcome = "WIN" if pct > FEE_THRESHOLD_PCT else "LOSS"
+                    else:
+                        pct = abs(cur - sig.price_at_signal) / sig.price_at_signal * 100
+                        outcome = "WIN" if pct < 2.0 else "LOSS"
+                    sig.outcome = outcome
+                    sig.outcome_price = cur
+                    sig.outcome_pct = round(pct, 2)
+                    sig.outcome_time = now
+                    updated += 1
+                if updated:
+                    db.session.commit()
+                    print(f"[signal_outcome] updated {updated}", flush=True)
+        except Exception as e:
+            print(f"signal_outcome_loop err: {e}", flush=True)
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
+        time.sleep(3600)
+
+
+@app.route('/signals/stats', methods=['GET'])
+def signals_stats():
+    try:
+        days = request.args.get('days', 30, type=int)
+        cutoff = time.time() - days * 86400
+        records = SignalRecord.query.filter(SignalRecord.timestamp >= cutoff).all()
+        by_setup, by_signal, evaluated = {}, {}, 0
+        for r in records:
+            if not r.outcome:
+                continue
+            evaluated += 1
+            skey = r.setup_type or "UNKNOWN"
+            by_setup.setdefault(skey, {"total": 0, "wins": 0, "losses": 0})
+            by_setup[skey]["total"] += 1
+            by_setup[skey]["wins" if r.outcome == "WIN" else "losses"] += 1
+            sigkey = r.signal or "UNKNOWN"
+            by_signal.setdefault(sigkey, {"total": 0, "wins": 0, "losses": 0})
+            by_signal[sigkey]["total"] += 1
+            by_signal[sigkey]["wins" if r.outcome == "WIN" else "losses"] += 1
+        for d in (by_setup, by_signal):
+            for k in d:
+                t = d[k]["total"]
+                d[k]["win_rate"] = round(d[k]["wins"] / t * 100, 1) if t > 0 else 0
+        return jsonify({"days": days, "total_signals": len(records),
+                        "evaluated": evaluated, "pending": len(records) - evaluated,
+                        "by_setup": by_setup, "by_signal": by_signal})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/signals/history/<symbol>', methods=['GET'])
+def signals_history(symbol):
+    try:
+        sym = normalize_symbol(symbol)
+        limit = request.args.get('limit', 20, type=int)
+        recs = SignalRecord.query.filter_by(symbol=sym)\
+            .order_by(SignalRecord.id.desc()).limit(limit).all()
+        return jsonify([{
+            "id": r.id, "signal": r.signal, "setup_type": r.setup_type,
+            "score": r.score, "price": r.price_at_signal,
+            "timestamp": r.timestamp, "traded": r.traded,
+            "outcome": r.outcome, "outcome_pct": r.outcome_pct, "source": r.source,
+        } for r in recs])
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/signals/winrate/<setup_type>', methods=['GET'])
+def signals_winrate(setup_type):
+    try:
+        days = request.args.get('days', 30, type=int)
+        cutoff = time.time() - days * 86400
+        recs = SignalRecord.query.filter(
+            SignalRecord.setup_type == setup_type,
+            SignalRecord.timestamp >= cutoff,
+            SignalRecord.outcome.isnot(None)
+        ).all()
+        total = len(recs)
+        wins = sum(1 for r in recs if r.outcome == "WIN")
+        return jsonify({
+            "setup_type": setup_type, "days": days,
+            "total": total, "wins": wins, "losses": total - wins,
+            "win_rate": round(wins / total * 100, 1) if total > 0 else 0,
+            "has_data": total >= 5,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+# ═══════════════════════════════════════
+# Phase 2B-5 END
+# ═══════════════════════════════════════
+
+
 # ================= Bootstrap =================
 threads_lock = threading.Lock()
 threads_started = False
@@ -2999,7 +3227,7 @@ def init_background_threads():
                 if canceled > 0:
                     print(f"🧹 Startup: {canceled} orders canceled.", flush=True)
             get_wallet_summary(force_update=True)
-        for fn in (start_ws, bot_logic_loop, grid_logic_loop, arb_bot_logic_loop, pump_dump_auto_loop, alert_loop):
+        for fn in (start_ws, bot_logic_loop, grid_logic_loop, arb_bot_logic_loop, pump_dump_auto_loop, alert_loop, signal_outcome_loop):
             threading.Thread(target=fn, daemon=True).start()
         threads_started = True
 
