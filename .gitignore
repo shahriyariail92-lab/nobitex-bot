@@ -17,3 +17,6 @@ backups/
 *.pre_2b5_*
 *.bak_*
 apply_phase_2b5.py
+
+*.bak_*
+apply_phase_2b*.py

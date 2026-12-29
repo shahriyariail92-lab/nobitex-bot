@@ -2930,6 +2930,8 @@ def psychology_report():
         if state is None:
             return jsonify({"error": "no_state"}), 500
 
+        total_trades_cnt = TradeHistory.query.count()
+        has_data = total_trades_cnt > 0
         recent = TradeHistory.query.order_by(TradeHistory.id.desc()).limit(10).all()
         trades_data = []
         for t in recent:
@@ -2978,7 +2980,9 @@ def psychology_report():
 
         tilt = min(100, tilt)
 
-        if tilt >= 70:
+        if not has_data:
+            level, action, action_label, action_color = "NO_DATA", "WAIT", "ℹ️ هنوز معامله‌ای ثبت نشده — داده‌ای برای تحلیل نیست", "#64748B"
+        elif tilt >= 70:
             level, action, action_label, action_color = "CRITICAL", "STOP_NOW", "🛑 همین الان معامله را متوقف کنید", "#EF4444"
         elif tilt >= 45:
             level, action, action_label, action_color = "HIGH", "COOL_DOWN", "⏸ حداقل ۳۰ دقیقه استراحت کنید", "#F97316"
@@ -2988,6 +2992,8 @@ def psychology_report():
             level, action, action_label, action_color = "CALM", "CONTINUE", "✅ وضعیت روانی سالم", "#10B981"
 
         return jsonify({
+            "has_data": has_data,
+            "total_trades": total_trades_cnt,
             "tilt_score": tilt,
             "tilt_level": level,
             "suggested_action": action,
@@ -3199,6 +3205,128 @@ def signals_winrate(setup_type):
 
 # ═══════════════════════════════════════
 # Phase 2B-5 END
+# ═══════════════════════════════════════
+
+
+
+
+# ═══════════════════════════════════════
+# 🆕 Phase 2B-6: Performance Analytics
+# ═══════════════════════════════════════
+@app.route('/analytics/performance', methods=['GET'])
+def analytics_performance():
+    try:
+        days = request.args.get('days', 90, type=int)
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+        trades = TradeHistory.query.filter(TradeHistory.date >= cutoff)\
+            .order_by(TradeHistory.id.asc()).all()
+
+        if not trades:
+            return jsonify({
+                "days": days,
+                "total_trades": 0,
+                "equity_curve": [],
+                "per_strategy": {},
+                "monthly": {},
+                "streaks": {"max_win": 0, "max_loss": 0, "current": 0},
+                "best_trade": None,
+                "worst_trade": None,
+                "has_data": False,
+            })
+
+        # Equity curve
+        cum = 0.0
+        curve = []
+        for t in trades:
+            pnl = t.pnl_percent or 0.0
+            cum += pnl
+            curve.append({
+                "id": t.id,
+                "date": t.date,
+                "symbol": t.symbol,
+                "strategy": t.strategy_name or t.bot_name or "EMA",
+                "pnl": round(pnl, 2),
+                "cum_pnl": round(cum, 2),
+            })
+
+        # Per-strategy breakdown
+        per_strat = {}
+        for t in trades:
+            key = (t.strategy_name or t.bot_name or "EMA").lower()
+            pnl = t.pnl_percent or 0.0
+            if key not in per_strat:
+                per_strat[key] = {"trades": 0, "wins": 0, "losses": 0,
+                                  "gross_profit": 0.0, "gross_loss": 0.0,
+                                  "total_pnl": 0.0}
+            s = per_strat[key]
+            s["trades"] += 1
+            s["total_pnl"] += pnl
+            if pnl > 0:
+                s["wins"] += 1
+                s["gross_profit"] += pnl
+            else:
+                s["losses"] += 1
+                s["gross_loss"] += abs(pnl)
+
+        for k, s in per_strat.items():
+            s["win_rate"] = round(s["wins"] / s["trades"] * 100, 1) if s["trades"] else 0
+            s["total_pnl"] = round(s["total_pnl"], 2)
+            s["profit_factor"] = round(s["gross_profit"] / s["gross_loss"], 2) if s["gross_loss"] > 0 else ("inf" if s["gross_profit"] > 0 else 0)
+            s["gross_profit"] = round(s["gross_profit"], 2)
+            s["gross_loss"] = round(s["gross_loss"], 2)
+
+        # Monthly
+        monthly = {}
+        for t in trades:
+            mk = (t.date or "")[:7]
+            if not mk:
+                continue
+            pnl = t.pnl_percent or 0.0
+            if mk not in monthly:
+                monthly[mk] = {"trades": 0, "wins": 0, "pnl": 0.0}
+            monthly[mk]["trades"] += 1
+            monthly[mk]["pnl"] += pnl
+            if pnl > 0:
+                monthly[mk]["wins"] += 1
+        for mk, m in monthly.items():
+            m["pnl"] = round(m["pnl"], 2)
+            m["win_rate"] = round(m["wins"] / m["trades"] * 100, 1) if m["trades"] else 0
+
+        # Streaks
+        max_win = max_loss = cur = 0
+        for t in trades:
+            pnl = t.pnl_percent or 0.0
+            if pnl > 0:
+                cur = cur + 1 if cur > 0 else 1
+                max_win = max(max_win, cur)
+            else:
+                cur = cur - 1 if cur < 0 else -1
+                max_loss = max(max_loss, abs(cur))
+
+        best = max(trades, key=lambda x: x.pnl_percent or 0)
+        worst = min(trades, key=lambda x: x.pnl_percent or 0)
+
+        return jsonify({
+            "days": days,
+            "total_trades": len(trades),
+            "total_pnl": round(cum, 2),
+            "has_data": True,
+            "equity_curve": curve,
+            "per_strategy": per_strat,
+            "monthly": monthly,
+            "streaks": {"max_win": max_win, "max_loss": max_loss, "current": cur},
+            "best_trade": {"symbol": best.symbol, "pnl": round(best.pnl_percent or 0, 2), "date": best.date},
+            "worst_trade": {"symbol": worst.symbol, "pnl": round(worst.pnl_percent or 0, 2), "date": worst.date},
+        })
+    except Exception as e:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        return jsonify({"error": str(e)}), 500
+
+# ═══════════════════════════════════════
+# Phase 2B-6 END
 # ═══════════════════════════════════════
 
 

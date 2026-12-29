@@ -27,7 +27,7 @@ function switchPage(pageId, btnElement) {
     if (pageId === 'wallet-page') fetchWalletDetails();
     if (pageId === 'dashboard-stats-page' || pageId === 'dashboard-page') { fetchDashboardStats(); fetchHomeStatus(); }
     if (pageId === 'journal-page') fetchBotTrades(1, currentJournalBot);
-    if (pageId === 'psychology-page') fetchPsychologyReport();
+    if (pageId === 'psychology-page') { fetchPsychologyReport(); renderEmotions(); }
     if (pageId === 'dashboard-page') fetchHomeStatus();
 }
 
@@ -214,10 +214,11 @@ function renderEmotions(){
     const cv=document.getElementById('emotionChart'); if(!cv) return;
     const counts={}; e.forEach(x=>counts[x.emotion]=(counts[x.emotion]||0)+1);
     if(emotionChartInstance) emotionChartInstance.destroy();
+    const hasEmoData = Object.keys(counts).length > 0;
     emotionChartInstance = new Chart(cv.getContext('2d'), { type:'doughnut',
-        data:{labels:Object.keys(counts).length?Object.keys(counts):['داده‌ای نیست'],
-              datasets:[{data:Object.values(counts).length?Object.values(counts):[1],
-              backgroundColor:['#EF4444','#F59E0B','#8B5CF6','#10B981','#3B82F6','#64748B'],borderWidth:0}]},
+        data:{labels:hasEmoData?Object.keys(counts):['داده‌ای نیست'],
+              datasets:[{data:hasEmoData?Object.values(counts):[1],
+              backgroundColor:hasEmoData?['#EF4444','#F59E0B','#8B5CF6','#10B981','#3B82F6','#64748B']:['#334155'],borderWidth:0}]},
         options:{plugins:{legend:{position:'bottom',labels:{color:'#CBD5E1',font:{family:'Tahoma'}}}},cutout:'70%'} });
 }
 
@@ -315,6 +316,7 @@ function fetchDashboardStats(){
         fetchWalletDetails(false);
         fetchRiskDashboard();
         fetchCorrelationMatrix();
+        fetchPerformanceAnalytics();
     }).catch(()=>{ const d=document.getElementById('dash-wallet-bal'); if(d && d.innerText.includes('در حال دریافت')){ d.innerText='خطا در دریافت'; d.style.color='#EF4444'; } });
 }
 function triggerGlobalStop(){
@@ -899,6 +901,111 @@ function drawAdvisorChart(d) {
     });
 }
 
+
+// ================= 🆕 Phase 2B-6: Performance Analytics =================
+let equityChartInstance = null;
+
+async function fetchPerformanceAnalytics() {
+  const c = document.getElementById('performance-body');
+  if (!c) return;
+  try {
+    const r = await safeFetch(`${API_URL}/analytics/performance?days=90`, {}, 12000);
+    const d = await r.json();
+    if (d.error) { c.innerHTML = `<p style="color:#EF4444; font-size:12px;">خطا: ${d.error}</p>`; return; }
+    if (!d.has_data) {
+      c.innerHTML = `<p style="color:#94A3B8; text-align:center; font-size:12px;">
+        هنوز معامله‌ای ثبت نشده — پس از اولین معامله بسته‌شده، منحنی سرمایه رسم می‌شود.</p>`;
+      return;
+    }
+    let html = `
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px;">
+        <div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:10px;">
+          <div style="font-size:11px; color:#94A3B8;">مجموع PnL (${d.days} روز)</div>
+          <div style="font-size:18px; font-weight:bold; color:${d.total_pnl >= 0 ? '#10B981' : '#EF4444'};">${d.total_pnl >= 0 ? '+' : ''}${d.total_pnl}%</div>
+        </div>
+        <div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:10px;">
+          <div style="font-size:11px; color:#94A3B8;">تعداد معاملات</div>
+          <div style="font-size:18px; font-weight:bold; color:#CBD5E1;">${d.total_trades}</div>
+        </div>
+      </div>
+      <div style="position:relative; height:220px; margin-bottom:12px;">
+        <canvas id="equity-chart"></canvas>
+      </div>
+      <div style="display:flex; justify-content:space-between; font-size:11px; color:#94A3B8; margin-bottom:12px;">
+        <span>🔥 بیشترین برد متوالی: <b style="color:#10B981;">${d.streaks.max_win}</b></span>
+        <span>❄️ بیشترین باخت متوالی: <b style="color:#EF4444;">${d.streaks.max_loss}</b></span>
+      </div>`;
+
+    // Per strategy
+    if (d.per_strategy && Object.keys(d.per_strategy).length) {
+      html += `<div style="margin-bottom:12px;"><div style="font-size:12px; color:#06B6D4; margin-bottom:8px;">📊 تفکیک استراتژی‌ها</div>`;
+      Object.entries(d.per_strategy).forEach(([k, s]) => {
+        const pnlColor = s.total_pnl >= 0 ? '#10B981' : '#EF4444';
+        const wrColor = s.win_rate >= 55 ? '#10B981' : s.win_rate >= 45 ? '#F59E0B' : '#EF4444';
+        html += `<div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:8px 10px; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; font-size:12px;">
+          <div><b style="color:#E2E8F0; text-transform:uppercase;">${k}</b>
+            <span style="color:#64748B; font-size:10px;"> (${s.trades} معامله)</span></div>
+          <div style="text-align:left;">
+            <span style="color:${wrColor}; font-weight:bold;">WR ${s.win_rate}%</span> ·
+            <span style="color:${pnlColor}; font-weight:bold;">${s.total_pnl >= 0 ? '+' : ''}${s.total_pnl}%</span>
+          </div>
+        </div>`;
+      });
+      html += `</div>`;
+    }
+
+    // Monthly
+    if (d.monthly && Object.keys(d.monthly).length) {
+      html += `<div><div style="font-size:12px; color:#A78BFA; margin-bottom:8px;">🗓 عملکرد ماهانه</div>`;
+      Object.entries(d.monthly).sort().reverse().forEach(([mk, m]) => {
+        const pc = m.pnl >= 0 ? '#10B981' : '#EF4444';
+        html += `<div style="display:flex; justify-content:space-between; font-size:11px; padding:4px 0; border-bottom:1px solid rgba(255,255,255,0.05);">
+          <span style="color:#CBD5E1;">${mk}</span>
+          <span style="color:#94A3B8;">${m.trades} معامله · WR ${m.win_rate}%</span>
+          <span style="color:${pc}; font-weight:bold;">${m.pnl >= 0 ? '+' : ''}${m.pnl}%</span>
+        </div>`;
+      });
+      html += `</div>`;
+    }
+
+    c.innerHTML = html;
+
+    // Draw equity chart
+    const cv = document.getElementById('equity-chart');
+    if (cv && d.equity_curve && d.equity_curve.length) {
+      if (equityChartInstance) equityChartInstance.destroy();
+      const labels = d.equity_curve.map((x, i) => x.date ? x.date.slice(5, 16) : `#${i+1}`);
+      const data = d.equity_curve.map(x => x.cum_pnl);
+      equityChartInstance = new Chart(cv.getContext('2d'), {
+        type: 'line',
+        data: {
+          labels: labels,
+          datasets: [{
+            label: 'سود/ضرر تجمعی (%)',
+            data: data,
+            borderColor: '#10B981',
+            backgroundColor: 'rgba(16,185,129,0.12)',
+            borderWidth: 2,
+            pointRadius: 0,
+            tension: 0.25,
+            fill: true,
+          }]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { ticks: { color: '#64748B', font: { size: 9 }, maxTicksLimit: 6 }, grid: { color: 'rgba(255,255,255,0.04)' } },
+            y: { ticks: { color: '#64748B', font: { size: 10 } }, grid: { color: 'rgba(255,255,255,0.04)' } }
+          }
+        }
+      });
+    }
+  } catch (e) {
+    c.innerHTML = `<p style="color:#EF4444; font-size:12px;">خطا در دریافت تحلیل عملکرد</p>`;
+  }
+}
+
 // ================= راه‌اندازی =================
 
 
@@ -1160,7 +1267,7 @@ async function fetchPsychologyReport() {
     if (d.error) { c.innerHTML = `<p style="color:#EF4444;">خطا: ${d.error}</p>`; return; }
 
     const score = d.tilt_score || 0;
-    const color = d.suggested_action_color || '#10B981';
+    const color = d.suggested_action_color || (d.has_data === false ? '#64748B' : '#10B981');
     const circumference = 2 * Math.PI * 50;
     const offset = circumference - (score / 100) * circumference;
 
