@@ -13,3 +13,7 @@ backtest_reversal_report.json
 backtest_short_report.json
 backups/
 *.log
+
+*.pre_2b5_*
+*.bak_*
+apply_phase_2b5.py
