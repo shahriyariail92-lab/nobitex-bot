@@ -168,7 +168,7 @@ def find_capitulation(o, h, l, c, v, i, lookback=CAP_LOOKBACK):
 
 def run():
     print("=" * 70)
-    print(f"🧪 Reversal Hunter v2.4 (BE=1.0 default; aggressive BE=1.2 via BT_BE_AT_R=1.2)
+    print(f"🧪 Reversal Hunter v2.4 (BE=1.0 default; aggressive BE=1.2 via BT_BE_AT_R=1.2)")
     print("=" * 70)
     print("Wyckoff Sell Climax -> Base/Spring -> BOS (range breakout)")
     print(f"Risk={RISK_PCT*100:.1f}% | MaxNotional={MAX_NOTIONAL*100:.0f}% | Fee={FEE_RATE*100:.2f}%")

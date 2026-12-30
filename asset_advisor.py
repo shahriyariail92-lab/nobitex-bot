@@ -376,14 +376,14 @@ def _classify_setup(score, adx_v, atr_pct, cur, e50, e200, rsi_v):
                 " · ".join(reasons), 60, "range")
 
     # 2) LONG setup
-    if cur > e200 and e50 and e50 > e200 and score >= 15 and rsi_v < 75:
+    if e200 is not None and e50 is not None and cur > e200 and e50 > e200 and score >= 15 and rsi_v < 75:
         conf = min(100, 50 + abs(int(score)) + (10 if adx_v >= 30 else 5))
         return ("LONG", "🟢 ستاپ لانگ - ورود خرید", "#10B981",
                 f"قیمت>EMA200 · EMA50>EMA200 · امتیاز {score:+.0f} · ADX {adx_v:.1f}",
                 conf, "long")
 
     # 3) SHORT setup
-    if cur < e200 and e50 and e50 < e200 and score <= -15 and rsi_v > 25:
+    if e200 is not None and e50 is not None and cur < e200 and e50 < e200 and score <= -15 and rsi_v > 25:
         conf = min(100, 50 + abs(int(score)) + (10 if adx_v >= 30 else 5))
         return ("SHORT", "🔴 ستاپ شورت - ورود فروش", "#EF4444",
                 f"قیمت<EMA200 · EMA50<EMA200 · امتیاز {score:+.0f} · ADX {adx_v:.1f}",

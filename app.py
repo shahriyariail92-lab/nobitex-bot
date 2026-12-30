@@ -223,6 +223,7 @@ class ArbBotState(db.Model):
     entry_spread = db.Column(db.Float, default=0.0)
     entry_nobitex_price = db.Column(db.Float, default=0.0)
     stop_loss_price = db.Column(db.Float, default=0.0)
+    position_size = db.Column(db.Float, default=0.0)
     logs = db.Column(db.Text, default="[Arb] Ready.")
 
 
@@ -278,6 +279,13 @@ def ensure_db_schema():
                     conn.commit()
             except Exception as e:
                 print(f"⚠️ price_alert migration: {e}", flush=True)
+            try:
+                arb_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(arb_bot_state)")).fetchall()]
+                if arb_cols and 'position_size' not in arb_cols:
+                    conn.execute(text("ALTER TABLE arb_bot_state ADD COLUMN position_size FLOAT DEFAULT 0.0"))
+                    conn.commit()
+            except Exception as e:
+                print(f"⚠️ arb_bot_state migration: {e}", flush=True)
     except Exception as e:
         print(f"Schema migration fatal: {e}", flush=True)
 
@@ -1112,6 +1120,8 @@ def execute_nobitex_order(order_type, amount, price=0, is_margin=False, symbol_o
     if not NOBITEX_API_KEY:
         return {"success": False, "filled": 0.0, "reason": "no_api"}
 
+    if is_margin and not is_close and not ALLOW_MARGIN_SHORT:
+        return {"success": False, "filled": 0.0, "reason": "margin_short_disabled"}
     path = "/margin/orders/add" if is_margin else "/market/orders/add"
     payload = {"type": order_type, "srcCurrency": base_currency, "dstCurrency": "usdt", "amount": str(round(amount, 8))}
     aggressive = round(price * 1.005, 8) if order_type == "buy" else round(price * 0.995, 8)
@@ -1409,9 +1419,9 @@ def btc_swing_step(state):
                 state.daily_pnl_percent += total_pct
                 if total_pct < 0:
                     state.consecutive_losses += 1
-                    state.last_trade_time = time.time()
                 else:
                     state.consecutive_losses = 0
+                state.last_trade_time = time.time()
                 db.session.commit()
                 add_log(f"🔴 BTC_SWING CLOSE ({exit_reason}) | PnL: {round(total_pct,2)}%")
                 send_bale(f"پوزیشن BTC_SWING بسته شد ({exit_reason}) | PnL: {round(total_pct,2)}%")
@@ -1549,9 +1559,9 @@ def btc_reversal_step(state):
                 state.daily_pnl_percent += total_pct
                 if total_pct < 0:
                     state.consecutive_losses += 1
-                    state.last_trade_time = time.time()
                 else:
                     state.consecutive_losses = 0
+                state.last_trade_time = time.time()
                 db.session.commit()
                 add_log(f"🔴 BTC_REVERSAL CLOSE ({exit_reason}) | PnL: {round(total_pct,2)}%")
                 send_bale(f"پوزیشن BTC_REVERSAL بسته شد ({exit_reason}) | PnL: {round(total_pct,2)}%")
@@ -1620,6 +1630,8 @@ def auto_regime_step(state):
             btc_swing_step(state)
         elif engine == "btc_reversal":
             btc_reversal_step(state)
+        else:
+            add_log(f"⚠️ auto_regime: orphan position (engine={engine!r}) - not managed")
         return
     regime, _ = btc_swing_engine.get_btc_daily_regime()
     if regime == "up":
@@ -1870,9 +1882,9 @@ def bot_logic_loop():
                                 state.daily_pnl_percent += total_pct
                                 if total_pct < 0:
                                     state.consecutive_losses += 1
-                                    state.last_trade_time = time.time()
                                 else:
                                     state.consecutive_losses = 0
+                                state.last_trade_time = time.time()
                                 db.session.commit()
                                 add_log(f"🔴 بسته | PnL: {round(total_pct, 2)}%")
                                 send_bale(f"پوزیشن {current_symbol} بسته شد | PnL: {round(total_pct, 2)}%")
@@ -1909,9 +1921,9 @@ def bot_logic_loop():
                                     state.daily_pnl_percent += total_pct
                                     if total_pct < 0:
                                         state.consecutive_losses += 1
-                                        state.last_trade_time = time.time()
                                     else:
                                         state.consecutive_losses = 0
+                                    state.last_trade_time = time.time()
                                     db.session.commit()
                                     add_log(f"⏰ بسته | PnL: {round(total_pct, 2)}%")
             except Exception as e:
@@ -1979,17 +1991,22 @@ def arb_bot_logic_loop():
                         if current:
                             n_price = current["nobitex_price"]
                             spread = current["spread"]
-                            if (state.position_type == "short" and state.stop_loss_price > 0 and n_price >= state.stop_loss_price) or \
-                               (state.position_type == "long" and state.stop_loss_price > 0 and n_price <= state.stop_loss_price):
+                            close_size = state.position_size if state.position_size > 0 else ((alloc * 0.5) / n_price)
+                            sl_hit = (state.position_type == "short" and state.stop_loss_price > 0 and n_price >= state.stop_loss_price) or \
+                                     (state.position_type == "long" and state.stop_loss_price > 0 and n_price <= state.stop_loss_price)
+                            profit_hit = abs(spread) <= 0.5
+                            if sl_hit or profit_hit:
                                 close_res = execute_nobitex_order("buy" if state.position_type == "short" else "sell",
-                                                                  (alloc * 0.5) / n_price, n_price, is_margin=True,
-                                                                  symbol_override=state.symbol)
+                                                                  close_size, n_price, is_margin=True,
+                                                                  symbol_override=state.symbol, is_close=True)
                                 if close_res.get("success"):
+                                    reason = "SL" if sl_hit else f"PROFIT @ {spread}%"
                                     state.in_position = False
                                     state.position_type = "none"
                                     state.symbol = "AUTO"
+                                    state.position_size = 0.0
                                     db.session.commit()
-                                    add_log(f"🛑 ARB SL closed {current['symbol']}")
+                                    add_log(f"✅ ARB closed ({reason}) {current['symbol']}")
                             elif abs(spread) <= 0.5:
                                 close_res = execute_nobitex_order("buy" if state.position_type == "short" else "sell",
                                                                   (alloc * 0.5) / n_price, n_price, is_margin=True,
@@ -2020,6 +2037,7 @@ def arb_bot_logic_loop():
                                 state.entry_spread = best["spread"]
                                 state.entry_nobitex_price = best["nobitex_price"]
                                 state.stop_loss_price = best["nobitex_price"] * 1.05
+                                state.position_size = res.get("filled", size)
                                 db.session.commit()
                                 add_log(f"✅ ARB SHORT {best['symbol']} | spread {best['spread']}% | NOB ${best['nobitex_price']} vs BIN ${best['binance_price']}")
                         elif best["spread"] <= -2.5:
@@ -2031,6 +2049,7 @@ def arb_bot_logic_loop():
                                 state.entry_spread = best["spread"]
                                 state.entry_nobitex_price = best["nobitex_price"]
                                 state.stop_loss_price = best["nobitex_price"] * 0.95
+                                state.position_size = res.get("filled", size)
                                 db.session.commit()
                                 add_log(f"✅ ARB LONG {best['symbol']} | spread {best['spread']}% | NOB ${best['nobitex_price']} vs BIN ${best['binance_price']}")
             except Exception as e:
@@ -2252,7 +2271,18 @@ def close_position():
             s.highest_price = 0.0
             s.partial_pnl_usdt = 0.0
             s.buy_fee_paid = 0.0
+            s.position_engine = ""
+            s.entry_atr = 0.0
+            s.swing_tp1 = 0.0
+            s.swing_tp2 = 0.0
+            s.stop_loss = 0.0
+            s.take_profit = 0.0
             s.daily_pnl_percent += total_pct
+            s.last_trade_time = time.time()
+            if total_pct < 0:
+                s.consecutive_losses += 1
+            else:
+                s.consecutive_losses = 0
             db.session.commit()
             return jsonify({"status": "success", "message": f"بسته شد. PnL: {round(total_pct, 2)}%"})
         return jsonify({"status": "error", "message": "خطا در بستن سفارش"}), 500
@@ -2352,6 +2382,7 @@ def arb_bot_force_reset():
     s.in_position = False
     s.position_type = "none"
     s.symbol = "AUTO"
+    s.position_size = 0.0
     db.session.commit()
     return jsonify({"status": "success", "message": "پوزیشن فانتوم پاک شد."})
 
@@ -2500,6 +2531,14 @@ def serve_stylecss():
 def serve_chartjs():
     return send_from_directory('/root/nobitex-bot', 'chart.umd.min.js')
 
+@app.route('/manifest.json')
+def serve_manifest():
+    return send_from_directory('/root/nobitex-bot', 'manifest.json', mimetype='application/manifest+json')
+
+@app.route('/sw.js')
+def serve_sw():
+    return send_from_directory('/root/nobitex-bot', 'sw.js', mimetype='application/javascript')
+
 
 
 def check_alerts(state):
@@ -2627,12 +2666,12 @@ def alert_loop():
         try:
             with app.app_context():
                 st = get_state()
-                if st and st.is_active:
+                if st is not None:
                     check_alerts(st)
                     check_alerts_smart(st)
                     print(f"[alert_loop] cycle checked at {time.strftime('%H:%M:%S')}", flush=True)
                 else:
-                    print(f"[alert_loop] state inactive or missing", flush=True)
+                    print(f"[alert_loop] state missing", flush=True)
         except Exception as e:
             print(f"alert_loop err: {e}", flush=True)
         time.sleep(30)
@@ -2696,6 +2735,7 @@ def alerts_delete(aid):
 
 
 @app.route('/files/<filename>')
+@require_token
 def files_download(filename):
     ALLOWED = (
     'app.py', 'app.js', 'signals_engine.py', 'asset_advisor.py',

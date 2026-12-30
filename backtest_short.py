@@ -13,6 +13,7 @@ from bisect import bisect_right
 from collections import defaultdict
 
 FEE = 0.35
+SLIPPAGE = 0.05
 RISK = 0.01
 MAX_NOTIONAL = 0.50
 MIN_RR = 1.2
@@ -272,7 +273,7 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
                 continue
 
             e200 = ema(ci, 200)
-            if not e200 or cur > e200 * 1.02:
+            if not e200 or cur >= e200 * 0.98:
                 stats["2b_ema200"] += 1
                 continue
 
