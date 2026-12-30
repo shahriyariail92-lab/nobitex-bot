@@ -189,6 +189,8 @@ class TradeHistory(db.Model):
     bot_name = db.Column(db.String(10), default="EMA")
     strategy_name = db.Column(db.String(30), default="")
     is_paper = db.Column(db.Boolean, default=False)
+    note = db.Column(db.Text, default="")
+    emotion_tag = db.Column(db.String(30), default="")
 
 
 class GridState(db.Model):
@@ -230,6 +232,22 @@ class ArbBotState(db.Model):
 def ensure_db_schema():
     try:
         if not db_url_str.startswith("sqlite"):
+            try:
+                with db.engine.connect() as conn:
+                    alters = [
+                        ("bot_state", [("last_trade_time", "DOUBLE PRECISION DEFAULT 0"), ("position_open_time", "DOUBLE PRECISION DEFAULT 0"), ("position_size_initial", "DOUBLE PRECISION DEFAULT 0"), ("highest_price", "DOUBLE PRECISION DEFAULT 0"), ("partial_pnl_usdt", "DOUBLE PRECISION DEFAULT 0"), ("buy_fee_paid", "DOUBLE PRECISION DEFAULT 0"), ("entry_atr", "DOUBLE PRECISION DEFAULT 0"), ("swing_tp1", "DOUBLE PRECISION DEFAULT 0"), ("swing_tp2", "DOUBLE PRECISION DEFAULT 0"), ("position_engine", "VARCHAR(20) DEFAULT ''")]),
+                        ("trade_history", [("strategy_name", "VARCHAR(30) DEFAULT ''"), ("is_paper", "BOOLEAN DEFAULT FALSE"), ("note", "TEXT DEFAULT ''"), ("emotion_tag", "VARCHAR(30) DEFAULT ''")]),
+                        ("arb_bot_state", [("position_size", "DOUBLE PRECISION DEFAULT 0")]),
+                    ]
+                    for tbl, cols in alters:
+                        for col, typ in cols:
+                            try:
+                                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS {col} {typ}"))
+                            except Exception:
+                                pass
+                    conn.commit()
+            except Exception as e:
+                print(f"⚠️ non-sqlite migration: {e}", flush=True)
             return
         with db.engine.connect() as conn:
             try:
@@ -261,7 +279,7 @@ def ensure_db_schema():
                 print(f"⚠️ bot_state migration: {e}", flush=True)
             try:
                 th_cols = [r[1] for r in conn.execute(text("PRAGMA table_info(trade_history)")).fetchall()]
-                for col_name, col_type in [('strategy_name', "VARCHAR(30) DEFAULT ''"), ('is_paper', 'BOOLEAN DEFAULT 0')]:
+                for col_name, col_type in [('strategy_name', "VARCHAR(30) DEFAULT ''"), ('is_paper', 'BOOLEAN DEFAULT 0'), ('note', "TEXT DEFAULT ''"), ('emotion_tag', "VARCHAR(30) DEFAULT ''")]:
                     if th_cols and col_name not in th_cols:
                         conn.execute(text(f"ALTER TABLE trade_history ADD COLUMN {col_name} {col_type}"))
                         conn.commit()
@@ -321,7 +339,8 @@ def require_token(f):
         if not AUTH_ENABLED:
             return f(*args, **kwargs)
         auth = request.headers.get('Authorization', '')
-        if auth != f"Bearer {API_TOKEN}":
+        qtoken = request.args.get('token', '')
+        if auth != f"Bearer {API_TOKEN}" and qtoken != API_TOKEN:
             return jsonify({"status": "error", "error": "unauthorized", "message": "توکن نامعتبر"}), 401
         return f(*args, **kwargs)
     return wrapper
@@ -414,8 +433,7 @@ def get_live_price(sym):
 
 
 def on_ws_close(ws, *a):
-    time.sleep(5)
-    start_ws()
+    print("⚠️ WS closed, reconnecting...", flush=True)
 
 
 def on_ws_open(ws):
@@ -426,8 +444,13 @@ def on_ws_open(ws):
 
 
 def start_ws():
-    websocket.WebSocketApp("wss://ws.nobitex.ir/connection/websocket",
-                           on_open=on_ws_open, on_message=on_ws_message, on_close=on_ws_close).run_forever()
+    while True:
+        try:
+            websocket.WebSocketApp("wss://ws.nobitex.ir/connection/websocket",
+                                   on_open=on_ws_open, on_message=on_ws_message, on_close=on_ws_close).run_forever()
+        except Exception as e:
+            print(f"WS error: {e}", flush=True)
+        time.sleep(5)
 
 
 # ================= Market Data =================
@@ -815,7 +838,7 @@ def get_spread(symbol):
                 return (ask - bid) / bid * 100
     except Exception:
         pass
-    return 5.0
+    return 0.5
 
 
 # 🆕 B14: cached 24h volume
@@ -1439,6 +1462,12 @@ def btc_swing_step(state):
     sl = setup["sl"]
     if entry <= sl:
         return
+    if setup.get("atr") and (entry - sl) > 3.0 * setup["atr"]:
+        add_log(f"⏸ BTC_SWING skipped: live risk {(entry-sl):.2f} > 3 ATR {setup['atr']:.2f}")
+        return
+    if calculate_rr_net(entry, sl, setup["tp1"]) < MIN_RR_NET:
+        add_log(f"⏸ BTC_SWING skipped: live RR < {MIN_RR_NET}")
+        return
 
     log_signal_record(symbol="BTCUSDT", signal="BUY",
                       setup_type="SWING", score=70.0,
@@ -1579,6 +1608,9 @@ def btc_reversal_step(state):
     tp = setup["tp"]
     risk = entry - sl
     if risk <= 0:
+        return
+    if setup.get("atr") and risk > 2.5 * setup["atr"]:
+        add_log(f"⏸ BTC_REVERSAL skipped: live risk {risk:.2f} > 2.5 ATR {setup['atr']:.2f}")
         return
 
     log_signal_record(symbol="BTCUSDT", signal="BUY",
@@ -2121,10 +2153,11 @@ def get_journal():
     wins = q.filter(TradeHistory.pnl_percent > 0).count()
     tp = q.order_by(TradeHistory.id.desc()).paginate(page=page, per_page=20, error_out=False)
     return jsonify({
-        "trades": [{"symbol": t.symbol, "type": t.trade_type, "entry": str(t.entry_price),
+        "trades": [{"id": t.id, "symbol": t.symbol, "type": t.trade_type, "entry": str(t.entry_price),
                     "exit": str(t.exit_price), "pnl": round(t.pnl_percent, 2), "date": t.date,
                     "bot_name": t.bot_name, "strategy_name": t.strategy_name or "",
-                    "is_paper": t.is_paper} for t in tp.items],
+                    "is_paper": t.is_paper, "note": getattr(t, 'note', '') or "",
+                    "emotion_tag": getattr(t, 'emotion_tag', '') or ""} for t in tp.items],
         "stats": {"profit_factor": round(gp/gl, 2) if gl > 0 else 0,
                   "win_rate": round(wins/total*100, 2) if total else 0, "total_trades": total},
         "has_next": tp.has_next
@@ -3198,6 +3231,7 @@ def signals_stats():
             for k in d:
                 t = d[k]["total"]
                 d[k]["win_rate"] = round(d[k]["wins"] / t * 100, 1) if t > 0 else 0
+                d[k]["has_data"] = t >= 5
         return jsonify({"days": days, "total_signals": len(records),
                         "evaluated": evaluated, "pending": len(records) - evaluated,
                         "by_setup": by_setup, "by_signal": by_signal})
@@ -3369,6 +3403,93 @@ def analytics_performance():
 # Phase 2B-6 END
 # ═══════════════════════════════════════
 
+
+
+
+# ═══════════════════════════════════════
+# 🆕 Phase 2B-7: Emotions DB
+# ═══════════════════════════════════════
+VALID_EMOTIONS = {"طمع", "ترس", "انتقام", "آرامش", "صبر", "بی‌حوصلگی"}
+
+
+class EmotionLog(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    emotion = db.Column(db.String(30), index=True)
+    note = db.Column(db.Text, default="")
+    timestamp = db.Column(db.Float, index=True)
+
+
+@app.route('/emotions/log', methods=['POST'])
+def emotions_log():
+    try:
+        d = request.json or {}
+        emo = str(d.get("emotion", "")).strip()
+        if emo not in VALID_EMOTIONS:
+            return jsonify({"error": "invalid_emotion", "valid": list(VALID_EMOTIONS)}), 400
+        note = str(d.get("note", ""))[:500]
+        e = EmotionLog(emotion=emo, note=note, timestamp=time.time())
+        db.session.add(e)
+        db.session.commit()
+        return jsonify({"status": "success", "id": e.id})
+    except Exception as e:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/emotions/stats', methods=['GET'])
+def emotions_stats():
+    try:
+        days = request.args.get('days', 90, type=int)
+        cutoff = time.time() - days * 86400
+        recs = EmotionLog.query.filter(EmotionLog.timestamp >= cutoff)\
+            .order_by(EmotionLog.id.desc()).all()
+        counts = {}
+        for r in recs:
+            counts[r.emotion] = counts.get(r.emotion, 0) + 1
+        recent = [{
+            "id": r.id, "emotion": r.emotion, "note": r.note,
+            "date": datetime.fromtimestamp(r.timestamp, tz=timezone.utc).strftime("%Y-%m-%d %H:%M"),
+        } for r in recs[:20]]
+        return jsonify({
+            "days": days,
+            "total": len(recs),
+            "counts": counts,
+            "recent": recent,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/journal/update_meta/<int:tid>', methods=['POST'])
+def journal_update_meta(tid):
+    try:
+        t = TradeHistory.query.get(tid)
+        if not t:
+            return jsonify({"error": "not_found"}), 404
+        d = request.json or {}
+        if "note" in d:
+            t.note = str(d["note"])[:1000]
+        if "emotion_tag" in d:
+            et = str(d["emotion_tag"]).strip()
+            if et and et not in VALID_EMOTIONS:
+                return jsonify({"error": "invalid_emotion", "valid": list(VALID_EMOTIONS)}), 400
+            t.emotion_tag = et
+        db.session.commit()
+        return jsonify({"status": "success", "id": t.id,
+                        "note": t.note or "", "emotion_tag": t.emotion_tag or ""})
+    except Exception as e:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        return jsonify({"error": str(e)}), 500
+
+# ═══════════════════════════════════════
+# Phase 2B-7 END
+# ═══════════════════════════════════════
 
 # ================= Bootstrap =================
 threads_lock = threading.Lock()

@@ -1,5 +1,18 @@
 // @ts-nocheck
 const API_URL = "http://81.12.51.52:5000";
+// 🆕 inject Authorization header if token stored (for AUTH_ENABLED mode)
+(function(){
+    const _origFetch = window.fetch;
+    window.fetch = function(url, opts={}) {
+        if (typeof url === 'string' && url.startsWith(API_URL)) {
+            const tok = localStorage.getItem('api_token');
+            if (tok) {
+                opts = {...opts, headers: {...(opts.headers || {}), 'Authorization': 'Bearer ' + tok}};
+            }
+        }
+        return _origFetch(url, opts);
+    };
+})();
 
 document.addEventListener("DOMContentLoaded", () => {
     const overlay = document.getElementById('login-overlay');
@@ -240,9 +253,14 @@ function renderTrades(trades, stats, hasNext){
         const pos=t.pnl>=0, color=pos?'#10B981':'#EF4444', bot=t.bot_name||'EMA';
         let type=t.type.includes('long')?'خرید':'فروش'; if(t.type.includes('grid')) type='گرید'; if(t.type.includes('arb')) type='آربیتراژ';
         const paperTag = t.is_paper ? ' <span style="color:#06B6D4; font-size:9px;">[PAPER]</span>' : '';
+        const emoTag = t.emotion_tag ? `<span style="font-size:10px; background:rgba(139,92,246,0.2); color:#A78BFA; padding:2px 6px; border-radius:4px; margin-right:4px;">${t.emotion_tag}</span>` : '';
+        const noteHtml = t.note ? `<div style="font-size:11px; color:#94A3B8; margin-top:4px; font-style:italic;">📝 ${t.note}</div>` : '';
+        const editBtn = t.id ? `<button data-tid="${t.id}" data-note="${encodeURIComponent(t.note||'')}" data-emo="${encodeURIComponent(t.emotion_tag||'')}" onclick="editTradeMetaFromBtn(this)" style="margin-top:6px; font-size:10px; padding:4px 8px; border-radius:6px; border:1px solid #8B5CF6; background:rgba(139,92,246,0.15); color:#8B5CF6; font-family:Tahoma; cursor:pointer;">📝 یادداشت / احساس</button>` : '';
         return `<div class="glass-card" style="display:flex;justify-content:space-between;border-right:3px solid ${color};margin-bottom:8px;padding:10px;">
-            <div><div style="font-weight:bold;font-size:13px;">${t.symbol}${paperTag} <span style="font-size:10px;color:#94A3B8;border:1px solid #334155;padding:2px 5px;border-radius:4px;">${bot}</span></div>
-            <div style="font-size:10px;color:#94A3B8;">${type} | ${t.date}</div></div>
+            <div style="flex:1;"><div style="font-weight:bold;font-size:13px;">${t.symbol}${paperTag} <span style="font-size:10px;color:#94A3B8;border:1px solid #334155;padding:2px 5px;border-radius:4px;">${bot}</span> ${emoTag}</div>
+            <div style="font-size:10px;color:#94A3B8;">${type} | ${t.date}</div>${noteHtml}
+            ${editBtn}
+            </div>
             <div style="text-align:left;"><div style="color:#CBD5E1;font-size:11px;">ورود: $${Number(t.entry).toLocaleString()} | خروج: $${Number(t.exit).toLocaleString()}</div>
             <div style="color:${color};font-size:14px;font-weight:bold;">${pos?'+':''}${t.pnl}%</div></div></div>`;
     }).join('');

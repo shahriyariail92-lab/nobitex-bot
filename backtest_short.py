@@ -252,9 +252,10 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
     rs_lookback = RS_LOOKBACK_DAYS * 24
     st_series = supertrend_series(h, l, c, 10, 3)
 
-    for i in range(60, n):
+    for i in range(60, n - 1):
         ci, hi, li, oi, vi = c[:i + 1], h[:i + 1], l[:i + 1], o[:i + 1], v[:i + 1]
         cur = ci[-1]
+        next_open = o[i + 1] if i + 1 < len(o) else cur
 
         if pos is None:
             stats["total"] += 1
@@ -306,36 +307,37 @@ def simulate_short(d, sym, lk, btc_data, stats, bal0=INIT_BAL):
                 stats["8_candle"] += 1
                 continue
 
-            sl = cur + a * 1.5
-            tp = cur - (sl - cur) * 1.5
+            entry_px = next_open * (1 - SLIPPAGE / 100.0)
+            sl = entry_px + a * 1.5
+            tp = entry_px - (sl - entry_px) * 1.5
 
-            sup = sr_support(hi, li, cur, lookback=100)
-            if sup and (cur - sup) < 1.2 * a:
+            sup = sr_support(hi, li, entry_px, lookback=100)
+            if sup and (entry_px - sup) < 1.2 * a:
                 stats["9_room"] += 1
                 continue
 
-            if rr_net(cur, sl, tp) < MIN_RR:
+            if rr_net(entry_px, sl, tp) < MIN_RR:
                 stats["10_rr"] += 1
                 continue
 
-            sld = sl - cur
+            sld = sl - entry_px
             if sld <= 0:
                 stats["11_sl"] += 1
                 continue
             sz = (bal * RISK) / sld
-            if sz * cur > bal * MAX_NOTIONAL:
-                sz = (bal * MAX_NOTIONAL) / cur
-            if sz * cur < 5.0:
+            if sz * entry_px > bal * MAX_NOTIONAL:
+                sz = (bal * MAX_NOTIONAL) / entry_px
+            if sz * entry_px < 5.0:
                 stats["12_size"] += 1
                 continue
 
             stats["PASSED"] += 1
-            entry_fee = sz * cur * FEE / 100
+            entry_fee = sz * entry_px * FEE / 100
             pos = {
-                "en": cur, "sl": sl, "sl0": sl, "tp": tp,
+                "en": entry_px, "sl": sl, "sl0": sl, "tp": tp,
                 "sz0": sz, "sz": sz,
                 "part": False, "p_usdt": 0.0,
-                "idx": i, "entry_fee": entry_fee, "lowest": cur
+                "idx": i, "entry_fee": entry_fee, "lowest": entry_px
             }
             continue
 

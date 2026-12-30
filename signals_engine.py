@@ -138,7 +138,7 @@ def fetch_ohlc(symbol, resolution, limit=250):
                 break
             end = oldest - 1
             remaining -= len(t_arr)
-            if len(t_arr) < chunk * 0.9:
+            if len(t_arr) == 0:
                 break
             time.sleep(0.1)
         except Exception:

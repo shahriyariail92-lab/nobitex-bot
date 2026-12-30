@@ -11,7 +11,8 @@ try:
             line = line.strip()
             if '=' in line and not line.startswith('#'):
                 k, v = line.split('=', 1)
-                os.environ.setdefault(k.strip(), v.strip())
+                v = v.strip().strip('"').strip("'")
+                os.environ.setdefault(k.strip(), v)
 except Exception:
     pass
 
