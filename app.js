@@ -1,5 +1,5 @@
 // @ts-nocheck
-const API_URL = "http://81.12.51.52:5000";
+const API_URL = "http://81.12.51.61:5000";
 // 🆕 inject Authorization header if token stored (for AUTH_ENABLED mode)
 (function(){
     const _origFetch = window.fetch;
