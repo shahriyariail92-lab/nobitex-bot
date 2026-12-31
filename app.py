@@ -408,6 +408,7 @@ def send_bale(msg):
 
 # ================= WebSocket (thread-safe) =================
 live_prices = {}
+live_prices_ts = {}  # 2D-Stale
 live_prices_lock = threading.Lock()
 
 
@@ -1337,6 +1338,10 @@ def try_open_movers_position(state, movers_cache):
         if size * cur_price > max_notional:
             size = max_notional / cur_price
         size = math.floor(size * 1e6) / 1e6
+        allowed_2d, reason_2d, size = _entry_pre_check(sym, size)
+        if not allowed_2d:
+            add_log(f"🚫 movers {sym}: {reason_2d}")
+            continue
         if size * cur_price < MIN_TRADE_USDT:
             continue
         log_signal_record(symbol=sym, signal="BUY",
@@ -1485,6 +1490,10 @@ def btc_swing_step(state):
     if qty * entry > max_notional:
         qty = max_notional / entry
     qty = math.floor(qty * 1e6) / 1e6
+    allowed_2d, reason_2d, qty = _entry_pre_check("BTCUSDT", qty)
+    if not allowed_2d:
+        add_log(f"🚫 BTC_SWING: {reason_2d}")
+        return
     if qty * entry < MIN_TRADE_USDT:
         return
 
@@ -1628,6 +1637,10 @@ def btc_reversal_step(state):
     if qty * entry > max_notional:
         qty = max_notional / entry
     qty = math.floor(qty * 1e6) / 1e6
+    allowed_2d, reason_2d, qty = _entry_pre_check("BTCUSDT", qty)
+    if not allowed_2d:
+        add_log(f"🚫 BTC_REVERSAL: {reason_2d}")
+        return
     if qty * entry < MIN_TRADE_USDT:
         return
 
@@ -1839,6 +1852,13 @@ def bot_logic_loop():
                             if size * cur_price > max_notional:
                                 size = max_notional / cur_price
                             size = math.floor(size * 1e6) / 1e6
+                            allowed_2d, reason_2d, size = _entry_pre_check(current_symbol, size)
+                            if not allowed_2d:
+                                if time.time() - last_log_time > 60:
+                                    add_log(f"🚫 {current_symbol}: {reason_2d}")
+                                    last_log_time = time.time()
+                                time.sleep(10)
+                                continue
                             if size * cur_price >= MIN_TRADE_USDT:
                                 res_order = execute_nobitex_order("buy", size, cur_price, symbol_override=current_symbol)
                                 if res_order.get("success") and res_order.get("filled", 0) > DUST:
@@ -3686,6 +3706,132 @@ def learn_analyze(symbol):
 # Learn Academy END
 # ═══════════════════════════════════════
 
+
+
+
+# ═══════════════════════════════════════
+# Phase 2D-Resilience helpers
+# ═══════════════════════════════════════
+def get_price_with_staleness(symbol, max_age_sec=60):
+    sym = normalize_symbol(symbol)
+    with live_prices_lock:
+        if sym in live_prices:
+            age = time.time() - live_prices_ts.get(sym, 0)
+            return live_prices[sym], age, age > max_age_sec
+    o = get_ohlc_data(sym, 5, 2)
+    if o and o['close']:
+        return o['close'][-1], 300, True
+    return 0.0, 999999, True
+
+
+def get_pause_status():
+    state = get_state()
+    if not state:
+        return False, "", 0
+    now = time.time()
+    consec = state.consecutive_losses or 0
+    last_trade = state.last_trade_time or 0
+    if consec >= 3 and last_trade > 0:
+        resume_at = last_trade + 86400
+        if now < resume_at:
+            return True, f"{consec}_losses", int((resume_at - now) / 60)
+    if consec >= 2 and last_trade > 0:
+        resume_at = last_trade + 1800
+        if now < resume_at:
+            return True, f"{consec}_losses", int((resume_at - now) / 60)
+    return False, "", 0
+
+
+_vol_mult_cache = {"time": 0, "data": {}}
+
+
+def get_volatility_multiplier(symbol):
+    now = time.time()
+    if now - _vol_mult_cache["time"] > 3600:
+        _vol_mult_cache["time"] = now
+        _vol_mult_cache["data"] = {}
+    if symbol in _vol_mult_cache["data"]:
+        return _vol_mult_cache["data"][symbol]
+    try:
+        cur_atr = get_atr_pct(symbol, 60)
+        if cur_atr <= 0:
+            _vol_mult_cache["data"][symbol] = 1.0
+            return 1.0
+        o4h = get_ohlc_data(symbol, 240, 180)
+        if not o4h or len(o4h['close']) < 30:
+            _vol_mult_cache["data"][symbol] = 1.0
+            return 1.0
+        closes = o4h['close']; highs = o4h['high']; lows = o4h['low']
+        atrs = []
+        for i in range(14, len(closes)):
+            a = calculate_atr(highs[i-14:i+1], lows[i-14:i+1], closes[i-14:i+1], 14)
+            if a and closes[i] > 0:
+                atrs.append(a / closes[i] * 100)
+        if len(atrs) < 10:
+            _vol_mult_cache["data"][symbol] = 1.0
+            return 1.0
+        avg_atr = sum(atrs) / len(atrs)
+        if avg_atr <= 0:
+            _vol_mult_cache["data"][symbol] = 1.0
+            return 1.0
+        ratio = cur_atr / avg_atr
+        if ratio > 2.0:   mult = 0.5
+        elif ratio > 1.5: mult = 0.7
+        elif ratio < 0.7: mult = 1.2
+        else:             mult = 1.0
+        _vol_mult_cache["data"][symbol] = mult
+        return mult
+    except Exception as e:
+        print(f"vol_mult err: {e}", flush=True)
+        return 1.0
+
+
+def get_drawdown_multiplier():
+    try:
+        trades = TradeHistory.query.order_by(TradeHistory.id.asc()).all()
+        if not trades:
+            return 1.0
+        cum = 0.0; peak = 0.0
+        for t in trades:
+            cum += (t.pnl_percent or 0)
+            if cum > peak:
+                peak = cum
+        if peak <= 0:
+            return 1.0
+        dd = peak - cum
+        if dd < 2:   return 1.0
+        if dd < 5:   return 0.8
+        if dd < 10:  return 0.5
+        if dd < 15:  return 0.25
+        return 0.0
+    except Exception as e:
+        print(f"dd_mult err: {e}", flush=True)
+        return 1.0
+
+
+def _entry_pre_check(symbol, size):
+    try:
+        price, age, is_stale = get_price_with_staleness(symbol)
+        if price <= 0:
+            return False, "no_price", size
+        if is_stale and age > 90:
+            return False, f"price_stale_{int(age)}s", size
+        paused, preason, prem = get_pause_status()
+        if paused:
+            return False, f"paused_{prem}m({preason})", size
+        dd_mult = get_drawdown_multiplier()
+        if dd_mult <= 0:
+            return False, "drawdown_halt", size
+        vol_mult = get_volatility_multiplier(symbol)
+        adjusted = size * dd_mult * vol_mult
+        return True, f"ok(dd={dd_mult:.2f},vol={vol_mult:.2f})", adjusted
+    except Exception as e:
+        print(f"pre_check err: {e}", flush=True)
+        return True, f"err:{e}", size
+
+# ═══════════════════════════════════════
+# Phase 2D-Resilience END
+# ═══════════════════════════════════════
 
 # ================= Bootstrap =================
 threads_lock = threading.Lock()
