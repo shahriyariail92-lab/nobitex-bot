@@ -414,6 +414,10 @@ live_prices_lock = threading.Lock()
 def on_ws_message(ws, message):
     try:
         data = json.loads(message)
+        # reply to Centrifugo ping ({}) to keep WS alive
+        if isinstance(data, dict) and not data:
+            ws.send('{}')
+            return
         if "push" in data and "pub" in data["push"]:
             pub = data["push"]["pub"]
             if "data" in pub:
