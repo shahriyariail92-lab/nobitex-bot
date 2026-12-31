@@ -335,6 +335,7 @@ function fetchDashboardStats(){
         fetchRiskDashboard();
         fetchCorrelationMatrix();
         fetchPerformanceAnalytics();
+        fetchAttribution();
     }).catch(()=>{ const d=document.getElementById('dash-wallet-bal'); if(d && d.innerText.includes('در حال دریافت')){ d.innerText='خطا در دریافت'; d.style.color='#EF4444'; } });
 }
 function triggerGlobalStop(){
@@ -1587,3 +1588,66 @@ function renderLearnAnalysis(d) {
     `;
 }
 // === END LEARN ACADEMY ===
+
+
+// === PHASE 2C-1 ATTRIBUTION ===
+async function fetchAttribution() {
+  const c = document.getElementById('attribution-body');
+  if (!c) return;
+  try {
+    const r = await safeFetch(`${API_URL}/analytics/attribution?days=90`, {}, 12000);
+    const d = await r.json();
+    if (d.error) { c.innerHTML = `<p style="color:#EF4444; font-size:12px;">خطا: ${d.error}</p>`; return; }
+
+    let html = '';
+
+    // Resilience widget
+    if (d.resilience && !d.resilience.error) {
+      const rs = d.resilience;
+      const pColor = rs.price_is_stale ? '#EF4444' : '#10B981';
+      const pLabel = rs.price_is_stale ? 'کهنه' : 'تازه';
+      html += `<div style="background:rgba(255,255,255,0.03); border-radius:8px; padding:10px; margin-bottom:10px; font-size:11px; line-height:1.8;">
+        <div style="color:#06B6D4; font-weight:bold; margin-bottom:4px;">🛡 وضعیت لایه ایمنی</div>
+        <div>قیمت BTC: <b>$${Number(rs.btc_price || 0).toLocaleString()}</b> · سن داده: <b style="color:${pColor};">${rs.price_age_sec}s (${pLabel})</b></div>
+        <div>وقف معاملات: <b style="color:${rs.paused ? '#F59E0B' : '#10B981'};">${rs.paused ? 'فعال (' + rs.pause_remain_min + ' دقیقه)' : 'غیرفعال'}</b></div>
+        <div>ضریب افت سرمایه (DD): <b>${rs.dd_multiplier}</b> · ضریب نوسان (Vol): <b>${rs.vol_multiplier_btc}</b></div>
+      </div>`;
+    }
+
+    if (!d.has_data) {
+      html += `<p style="color:#94A3B8; text-align:center; font-size:12px;">هنوز معامله‌ای در ${d.days} روز گذشته ثبت نشده است.</p>`;
+      c.innerHTML = html;
+      return;
+    }
+
+    const renderBuckets = (title, obj, color) => {
+      if (!obj || !Object.keys(obj).length) return '';
+      let s = `<div style="margin-bottom:10px;"><div style="font-size:12px; color:${color}; font-weight:bold; margin-bottom:6px;">${title}</div>`;
+      Object.entries(obj).forEach(([k, v]) => {
+        const pc = v.pnl >= 0 ? '#10B981' : '#EF4444';
+        s += `<div style="display:flex; justify-content:space-between; font-size:11px; padding:4px 0; border-bottom:1px solid rgba(255,255,255,0.04);">
+          <span style="color:#CBD5E1;"><b>${k}</b> (${v.trades} معامله)</span>
+          <span style="color:#94A3B8;">WR ${v.win_rate}%</span>
+          <span style="color:${pc}; font-weight:bold;">${v.pnl >= 0 ? '+' : ''}${v.pnl}%</span>
+        </div>`;
+      });
+      s += `</div>`;
+      return s;
+    };
+
+    html += `<div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:10px; background:rgba(255,255,255,0.03); padding:8px; border-radius:8px;">
+      <span>کل معاملات (${d.days} روز): <b>${d.total_trades}</b></span>
+      <span>مجموع PnL: <b style="color:${d.total_pnl >= 0 ? '#10B981' : '#EF4444'};">${d.total_pnl >= 0 ? '+' : ''}${d.total_pnl}%</b></span>
+    </div>`;
+
+    html += renderBuckets('📊 بر اساس استراتژی', d.by_strategy, '#06B6D4');
+    html += renderBuckets('🪙 بر اساس نماد', d.by_symbol, '#8B5CF6');
+    html += renderBuckets('🕒 بر اساس ساعت (UTC)', d.by_hour, '#F59E0B');
+    html += renderBuckets('📅 بر اساس روز هفته', d.by_dow, '#10B981');
+
+    c.innerHTML = html;
+  } catch (e) {
+    c.innerHTML = `<p style="color:#EF4444; font-size:12px;">خطا در دریافت کالبدشکافی</p>`;
+  }
+}
+// === END PHASE 2C-1 ATTRIBUTION ===

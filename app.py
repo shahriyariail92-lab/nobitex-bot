@@ -3833,6 +3833,178 @@ def _entry_pre_check(symbol, size):
 # Phase 2D-Resilience END
 # ═══════════════════════════════════════
 
+
+
+# ═══════════════════════════════════════
+# 🆕 Phase 2C-1: Trade Attribution & Resilience Status
+# ═══════════════════════════════════════
+class TradeAnalytics(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    trade_id = db.Column(db.Integer, db.ForeignKey('trade_history.id'), index=True)
+    symbol = db.Column(db.String(20))
+    strategy = db.Column(db.String(30))
+    entry_price = db.Column(db.Float)
+    exit_price = db.Column(db.Float)
+    pnl_percent = db.Column(db.Float)
+    hour_utc = db.Column(db.Integer)
+    day_of_week = db.Column(db.Integer)
+    outcome = db.Column(db.String(10))  # WIN / LOSS
+
+
+def _backfill_trade_analytics():
+    try:
+        existing = set(r[0] for r in db.session.query(TradeAnalytics.trade_id).all())
+        rows = TradeHistory.query.order_by(TradeHistory.id.asc()).all()
+        added = 0
+        for t in rows:
+            if t.id in existing:
+                continue
+            hour_utc = None
+            dow = None
+            try:
+                dt = datetime.strptime((t.date or "")[:16], "%Y-%m-%d %H:%M")
+                hour_utc = dt.hour
+                dow = dt.weekday()
+            except Exception:
+                pass
+            pnl = t.pnl_percent or 0.0
+            db.session.add(TradeAnalytics(
+                trade_id=t.id,
+                symbol=t.symbol,
+                strategy=(t.strategy_name or t.bot_name or "EMA").lower(),
+                entry_price=t.entry_price,
+                exit_price=t.exit_price,
+                pnl_percent=pnl,
+                hour_utc=hour_utc,
+                day_of_week=dow,
+                outcome="WIN" if pnl > 0 else "LOSS",
+            ))
+            added += 1
+        if added:
+            db.session.commit()
+            print(f"[2C-1] backfilled {added} trade analytics", flush=True)
+    except Exception as e:
+        print(f"[2C-1] backfill err: {e}", flush=True)
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+
+
+@app.route('/analytics/attribution', methods=['GET'])
+def analytics_attribution():
+    try:
+        _backfill_trade_analytics()
+        days = request.args.get('days', 90, type=int)
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+        trades = TradeHistory.query.filter(TradeHistory.date >= cutoff)\
+            .order_by(TradeHistory.id.asc()).all()
+        if not trades:
+            return jsonify({"has_data": False, "days": days, "total_trades": 0})
+
+        by_hour = {}
+        by_dow = {}
+        by_symbol = {}
+        by_strategy = {}
+
+        dow_names = ["دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه", "یکشنبه"]
+
+        def add_bucket(d, key, pnl):
+            if key is None:
+                return
+            b = d.setdefault(key, {"trades": 0, "wins": 0, "pnl": 0.0})
+            b["trades"] += 1
+            b["pnl"] += pnl
+            if pnl > 0:
+                b["wins"] += 1
+
+        for t in trades:
+            pnl = t.pnl_percent or 0.0
+            h = None
+            dw = None
+            try:
+                dt = datetime.strptime((t.date or "")[:16], "%Y-%m-%d %H:%M")
+                h = dt.hour
+                dw = dt.weekday()
+            except Exception:
+                pass
+            add_bucket(by_hour, f"{h:02d}:00" if h is not None else None, pnl)
+            add_bucket(by_dow, dow_names[dw] if dw is not None and dw < len(dow_names) else None, pnl)
+            add_bucket(by_symbol, t.symbol, pnl)
+            add_bucket(by_strategy, (t.strategy_name or t.bot_name or "EMA").lower(), pnl)
+
+        def finalize(d):
+            out = {}
+            for k, v in d.items():
+                t_cnt = v["trades"]
+                out[k] = {
+                    "trades": t_cnt,
+                    "wins": v["wins"],
+                    "losses": t_cnt - v["wins"],
+                    "win_rate": round(v["wins"] / t_cnt * 100, 1) if t_cnt else 0,
+                    "pnl": round(v["pnl"], 2),
+                    "avg_pnl": round(v["pnl"] / t_cnt, 2) if t_cnt else 0,
+                }
+            return out
+
+        # Streaks
+        max_win = max_loss = cur = 0
+        for t in trades:
+            pnl = t.pnl_percent or 0.0
+            if pnl > 0:
+                cur = cur + 1 if cur > 0 else 1
+                max_win = max(max_win, cur)
+            else:
+                cur = cur - 1 if cur < 0 else -1
+                max_loss = max(max_loss, abs(cur))
+
+        best = max(trades, key=lambda x: x.pnl_percent or 0)
+        worst = min(trades, key=lambda x: x.pnl_percent or 0)
+
+        # Resilience snapshot
+        res_status = {}
+        try:
+            price, age, stale = get_price_with_staleness("BTCUSDT")
+            paused, preason, prem = get_pause_status()
+            res_status = {
+                "btc_price": price,
+                "price_age_sec": round(age, 1),
+                "price_is_stale": stale,
+                "paused": paused,
+                "pause_reason": preason,
+                "pause_remain_min": prem,
+                "dd_multiplier": get_drawdown_multiplier(),
+                "vol_multiplier_btc": get_volatility_multiplier("BTCUSDT"),
+            }
+        except Exception as e:
+            res_status = {"error": str(e)}
+
+        return jsonify({
+            "has_data": True,
+            "days": days,
+            "total_trades": len(trades),
+            "total_pnl": round(sum(t.pnl_percent or 0 for t in trades), 2),
+            "by_hour": finalize(by_hour),
+            "by_dow": finalize(by_dow),
+            "by_symbol": finalize(by_symbol),
+            "by_strategy": finalize(by_strategy),
+            "streaks": {"max_win": max_win, "max_loss": max_loss, "current": cur},
+            "best_trade": {"symbol": best.symbol, "pnl": round(best.pnl_percent or 0, 2), "date": best.date},
+            "worst_trade": {"symbol": worst.symbol, "pnl": round(worst.pnl_percent or 0, 2), "date": worst.date},
+            "resilience": res_status,
+        })
+    except Exception as e:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        return jsonify({"error": str(e)}), 500
+
+# ═══════════════════════════════════════
+# Phase 2C-1 END
+# ═══════════════════════════════════════
+
+
 # ================= Bootstrap =================
 threads_lock = threading.Lock()
 threads_started = False
