@@ -162,7 +162,7 @@ function renderCryptoList(filter, searchText) {
                 <div style="display:flex; gap:6px; margin-top:8px;">
                     <button onclick="event.stopPropagation(); openAdvisor('${coin.name}USDT')" style="flex:1; padding:6px; font-size:11px; border-radius:6px; border:1px solid #8B5CF6; background:rgba(139,92,246,0.15); color:#8B5CF6; font-family:Tahoma; cursor:pointer;">🧠 تحلیل حرفه‌ای</button>
                     <button onclick="event.stopPropagation(); openSignalDetail('${coin.name}USDT')" style="flex:1; padding:6px; font-size:11px; border-radius:6px; border:1px solid #06B6D4; background:rgba(6,182,212,0.15); color:#06B6D4; font-family:Tahoma; cursor:pointer;">🔍 سیگنال 4TF</button>
-                    <button onclick="event.stopPropagation(); openChart('BINANCE:${coin.name}USDT', '${coin.name}', ${coin.current_price}, '')" style="flex:1; padding:6px; font-size:11px; border-radius:6px; border:1px solid #3B82F6; background:rgba(59,130,246,0.15); color:#3B82F6; font-family:Tahoma; cursor:pointer;">📈 چارت</button>
+                    <button onclick="event.stopPropagation(); openChart('BINANCE:${coin.name}USDT', '${coin.name}', ${coin.current_price}, '')" style="flex:1; padding:6px; font-size:11px; border-radius:6px; border:1px solid #3B82F6; background:rgba(59,130,246,0.15); color:#3B82F6; font-family:Tahoma; cursor:pointer;">📈 چارت</button><button onclick="event.stopPropagation(); openLearnModal('${coin.name}USDT')" style="flex:1; padding:6px 4px; font-size:10px; border-radius:6px; border:1px solid #A78BFA; background:rgba(167,139,250,0.15); color:#A78BFA; font-family:Tahoma; cursor:pointer;">📚 آموزش</button>
                 </div>
             </div>`;
     });
@@ -1451,3 +1451,139 @@ window.renderEmotions = async function() {
     });
 };
 // === END DB-BACKED EMOTIONS OVERRIDE ===
+
+
+// === LEARN ACADEMY ===
+async function openLearnModal(symbol) {
+    const modal = document.getElementById('learn-modal');
+    const title = document.getElementById('learn-modal-title');
+    const body = document.getElementById('learn-analysis-body');
+    if (!modal) return;
+    modal.style.display = 'block';
+    document.body.style.overflow = 'hidden';
+    title.innerText = '🎓 آکادمی تحلیل: ' + symbol.replace('USDT', '') + '/USDT';
+    body.innerHTML = '<p style="color:#94A3B8; text-align:center;"><i class="fas fa-spinner fa-spin"></i> در حال تحلیل...</p>';
+    try {
+        const r = await safeFetch(`${API_URL}/learn/analyze/${symbol}`, {}, 30000);
+        const d = await r.json();
+        if (d.error) { body.innerHTML = `<p style="color:#EF4444; text-align:center;">خطا: ${d.error}</p>`; return; }
+        renderLearnAnalysis(d);
+    } catch (e) {
+        body.innerHTML = `<p style="color:#EF4444; text-align:center;">خطا: ${e.message}</p>`;
+    }
+}
+
+function closeLearnModal() {
+    document.getElementById('learn-modal').style.display = 'none';
+    document.body.style.overflow = '';
+}
+
+function renderLearnAnalysis(d) {
+    const container = document.getElementById('learn-analysis-body');
+    if (!container) return;
+
+    const statusColor = (s) => {
+        if (!s) return '#64748B';
+        if (s.includes('bearish')) return '#EF4444';
+        if (s.includes('bullish')) return '#10B981';
+        if (s.includes('explosive')) return '#10B981';
+        if (s.includes('high')) return '#10B981';
+        if (s.includes('trend_strong')) return '#3B82F6';
+        if (s.includes('trend_moderate')) return '#06B6D4';
+        if (s.includes('range')) return '#F59E0B';
+        if (s.includes('very_low')) return '#EF4444';
+        return '#64748B';
+    };
+
+    const overall = d.overall || '';
+    const oc = overall.startsWith('BUY') ? '#10B981' : overall.startsWith('SELL') ? '#EF4444' : '#64748B';
+
+    let indHtml = '';
+    d.indicators.forEach(ind => {
+        const c = statusColor(ind.status);
+        indHtml += `
+        <div class="glass-card" style="border-right:4px solid ${c}; margin-bottom:10px; padding:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <div style="font-weight:bold; color:#E2E8F0; font-size:13px;">${ind.title}</div>
+                <div style="font-size:13px; font-weight:bold; color:${c};">${ind.value || '-'}</div>
+            </div>
+            <div style="font-size:12px; color:#CBD5E1; line-height:1.7; margin-bottom:6px; background:${c}11; padding:6px 8px; border-radius:6px;">
+                <b style="color:#94A3B8;">📌 خوانش:</b> ${ind.reading || '-'}
+            </div>
+            <details style="margin-top:6px;">
+                <summary style="cursor:pointer; color:#8B5CF6; font-size:12px; padding:4px 0;">📖 این شاخص چیست و چطور استفاده کنم؟</summary>
+                <div style="margin-top:8px; padding:10px; background:rgba(139,92,246,0.08); border-radius:8px; font-size:11px; color:#CBD5E1; line-height:1.9;">
+                    <div><b>تعریف:</b> ${ind.what || ''}</div>
+                    <div style="margin-top:6px; color:#10B981;"><b>🎯 اقدام:</b> ${ind.action || ''}</div>
+                    ${ind.note ? `<div style="margin-top:6px; color:#F59E0B;"><b>💡 نکته طلایی:</b> ${ind.note}</div>` : ''}
+                </div>
+            </details>
+        </div>`;
+    });
+
+    let reasonHtml = '';
+    if (d.signal_reasoning && d.signal_reasoning.length) {
+        reasonHtml = '<div class="glass-card" style="border-right:3px solid #06B6D4;"><div style="font-weight:bold; color:#06B6D4; margin-bottom:8px;">🎯 چرا این سیگنال؟ (تفکیک دلایل)</div>';
+        d.signal_reasoning.forEach(b => {
+            const c = b.side === 'bull' ? '#10B981' : '#EF4444';
+            const icon = b.side === 'bull' ? '✅' : '⚠️';
+            reasonHtml += `<div style="font-size:12px; color:${c}; padding:6px 10px; background:${c}11; border-radius:6px; margin-bottom:5px;">${icon} ${b.text}</div>`;
+        });
+        reasonHtml += '</div>';
+    }
+
+    let lpHtml = '';
+    if (d.learning_points && d.learning_points.length) {
+        lpHtml = '<div class="glass-card" style="border-right:3px solid #8B5CF6; background:rgba(139,92,246,0.05);">';
+        lpHtml += '<div style="font-weight:bold; color:#A78BFA; margin-bottom:8px;">📚 نکات یادگیری این لحظه</div>';
+        d.learning_points.forEach(p => {
+            lpHtml += `<div style="font-size:12px; color:#CBD5E1; line-height:1.9; margin-bottom:5px;">${p}</div>`;
+        });
+        lpHtml += '</div>';
+    }
+
+    let lvHtml = '';
+    if (d.levels && (d.levels.support || d.levels.resistance || d.levels.suggested_sl)) {
+        lvHtml = '<div class="glass-card" style="border-right:3px solid #F59E0B;"><div style="font-weight:bold; color:#F59E0B; margin-bottom:8px;">📍 سطوح کلیدی</div>';
+        if (d.levels.support) lvHtml += `<div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span>حمایت:</span><span style="color:#10B981;">$${Number(d.levels.support).toLocaleString()}</span></div>`;
+        if (d.levels.resistance) lvHtml += `<div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span>مقاومت:</span><span style="color:#EF4444;">$${Number(d.levels.resistance).toLocaleString()}</span></div>`;
+        if (d.levels.suggested_sl) lvHtml += `<div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span>SL پیشنهادی:</span><span style="color:#EF4444;">$${Number(d.levels.suggested_sl).toLocaleString()}</span></div>`;
+        if (d.levels.suggested_tp1) lvHtml += `<div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span>TP1:</span><span style="color:#10B981;">$${Number(d.levels.suggested_tp1).toLocaleString()}</span></div>`;
+        if (d.levels.risk_reward) lvHtml += `<div style="display:flex; justify-content:space-between; font-size:12px;"><span>R:R:</span><span style="color:#3B82F6;">1 : ${d.levels.risk_reward}</span></div>`;
+        lvHtml += '</div>';
+    }
+
+    let mtfHtml = '';
+    if (d.mtf && d.mtf.s15) {
+        const color = (s) => (s || '').startsWith('BUY') ? '#10B981' : (s || '').startsWith('SELL') ? '#EF4444' : '#64748B';
+        mtfHtml = `<div class="glass-card" style="border-right:3px solid #06B6D4;">
+            <div style="font-weight:bold; color:#06B6D4; margin-bottom:8px;">🛰 تحلیل چند تایم‌فریم</div>
+            <div style="display:flex; justify-content:space-between; font-size:11px;">
+                <span>15m: <b style="color:${color(d.mtf.s15)};">${d.mtf.s15}</b></span>
+                <span>1h: <b style="color:${color(d.mtf.s1h)};">${d.mtf.s1h}</b></span>
+                <span>4h: <b style="color:${color(d.mtf.s4h)};">${d.mtf.s4h}</b></span>
+                <span>1d: <b style="color:${color(d.mtf.s1d)};">${d.mtf.s1d}</b></span>
+            </div>
+        </div>`;
+    }
+
+    container.innerHTML = `
+        <div class="glass-card" style="background:${oc}22; border:2px solid ${oc}; text-align:center; margin-bottom:12px;">
+            <div style="font-size:11px; color:#94A3B8;">سیگنال تجمیعی</div>
+            <div style="font-size:22px; font-weight:bold; color:${oc}; margin:4px 0;">${d.overall_fa || d.overall}</div>
+            <div style="font-size:11px; color:#94A3B8;">اطمینان: ${Number(d.confidence || 0).toFixed(0)}% · امتیاز خالص: ${d.net_score}</div>
+            <div style="font-size:10px; color:#64748B; margin-top:4px;">امتیاز صعودی: ${d.bull_score} | امتیاز نزولی: ${d.bear_score}</div>
+        </div>
+        ${lvHtml}
+        ${mtfHtml}
+        <div style="margin:12px 0 8px 0; font-weight:bold; color:#06B6D4; font-size:13px;">📊 تحلیل کامل هر شاخص (برای جزئیات کلیک کن)</div>
+        ${indHtml}
+        ${reasonHtml}
+        ${lpHtml}
+        <div class="glass-card" style="border-right:3px solid #10B981; background:rgba(16,185,129,0.05);">
+            <div style="font-weight:bold; color:#10B981; margin-bottom:6px;">🎯 گام بعدی</div>
+            <div style="font-size:12px; color:#CBD5E1; line-height:1.9;">${d.next_steps || ''}</div>
+        </div>
+    `;
+}
+// === END LEARN ACADEMY ===
