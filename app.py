@@ -3572,9 +3572,32 @@ def _compute_confluence(mtf_data):
         return 0
 
 
-@app.route('/learn/analyze/<symbol>', methods=['GET'])
 
-def learn_analyze(RSI={rsi_v:.1f} — میانی"
+@app.route('/learn/analyze/<symbol>', methods=['GET'])
+def learn_analyze(symbol):
+    if not SIGNALS_ENGINE_AVAILABLE:
+        return jsonify({"error": "signals_engine not loaded"}), 500
+    try:
+        sym = normalize_symbol(symbol)
+        mtf = sig_mtf(sym)
+        detail = sig_analyze(sym, "1h")
+        if not mtf or not detail:
+            return jsonify({"error": "insufficient data"}), 404
+
+        ind = detail.get("indicators", {})
+        lv = detail.get("levels", {})
+        cur = detail.get("price", 0)
+        edu = []
+
+        # RSI
+        rsi_v = ind.get("rsi", 50) or 50
+        if rsi_v >= 80: rs, rr = "bearish", f"RSI={rsi_v:.1f} — اشباع خرید شدید"
+        elif rsi_v >= 70: rs, rr = "bearish", f"RSI={rsi_v:.1f} — اشباع خرید"
+        elif rsi_v <= 20: rs, rr = "bullish", f"RSI={rsi_v:.1f} — اشباع فروش شدید"
+        elif rsi_v <= 30: rs, rr = "bullish", f"RSI={rsi_v:.1f} — اشباع فروش"
+        elif rsi_v > 60: rs, rr = "bullish_weak", f"RSI={rsi_v:.1f} — فشار خرید"
+        elif rsi_v < 40: rs, rr = "bearish_weak", f"RSI={rsi_v:.1f} — فشار فروش"
+        else: rs, rr = "neutral", f"RSI={rsi_v:.1f} — میانی"
         edu.append({"key":"rsi","title":"⚡ RSI (قدرت نسبی)","value":f"{rsi_v:.1f}","status":rs,"reading":rr,
             "what":"شاخصی ۰ تا ۱۰۰ که نشان می‌دهد قیمت نسبت به ۱۴ کندل اخیر چقدر سریع حرکت کرده. بالای ۷۰ = اشباع خرید، زیر ۳۰ = اشباع فروش.",
             "action":"در روند صعودی، RSI زیر ۳۰ = فرصت خرید. در نزولی، بالای ۷۰ = فرصت فروش.",
