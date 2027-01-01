@@ -1589,7 +1589,7 @@ function renderLearnAnalysis(d) {
             <div style="font-size:11px; color:#94A3B8;">اطمینان: ${Number(d.confidence || 0).toFixed(0)}% · امتیاز خالص: ${d.net_score}</div>
             <div style="font-size:10px; color:#64748B; margin-top:4px;">امتیاز صعودی: ${d.bull_score} | امتیاز نزولی: ${d.bear_score}</div>
         </div>
-        ${d.candles_15m ? `<div class="glass-card" style="border-right:3px solid #06B6D4;"><div style="font-size:12px;color:#06B6D4;font-weight:bold;margin-bottom:6px;">🕯 کندل‌های واقعی ۱۵ دقیقه (آخرین ${d.candles_15m.length} کندل)</div>${renderCandleSvg(d.candles_15m, d.detected_pattern)}<div style="font-size:10px;color:#94A3B8;margin-top:6px;">الگوی شناسایی‌شده روی آخرین کندل: <b>${d.detected_pattern || 'none'}</b></div></div>` : ''}
+        ${d.candles_15m ? `<div class="glass-card" style="border-right:3px solid #06B6D4;"><div style="font-size:12px;color:#06B6D4;font-weight:bold;margin-bottom:6px;">🕯 کندل‌های واقعی ۱۵ دقیقه (آخرین ${d.candles_15m.length} کندل)</div>${renderCandleSvg(d.candles_15m, d.detected_pattern_15m)}<div style="font-size:10px;color:#94A3B8;margin-top:6px;">الگوی ۱۵ دقیقه: <b>${d.detected_pattern_15m || 'none'}</b>${d.detected_pattern && d.detected_pattern !== 'none' && d.detected_pattern !== d.detected_pattern_15m ? '<br>الگوی ۱ ساعته (سیستم قدیمی): <b>' + d.detected_pattern + '</b>' : ''}</div></div>` : ''}
         ${patternLibraryHtml(d.detected_pattern_15m, d.patterns_all_15m)}
         ${lvHtml}
         ${mtfHtml}

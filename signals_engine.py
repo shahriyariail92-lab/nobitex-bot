@@ -95,17 +95,27 @@ def sr_levels(h, l, cur):
     return (dn[0] if dn else None, up[0] if up else None)
 
 def candle_pattern(o, h, l, c):
+    """2C-4b: accurate detection — doji first, color-aware for hammer/star family."""
     if len(c) < 2: return "none"
     o1, h1, l1, c1 = o[-1], h[-1], l[-1], c[-1]
     o2, c2 = o[-2], c[-2]
     b1 = abs(c1-o1); rg = h1-l1
     if rg == 0: return "none"
     uw = h1-max(c1,o1); lw = min(c1,o1)-l1
+    # 1) Doji FIRST — small body wins over other classifications
+    if b1/rg < 0.1:
+        if lw > rg*0.6 and uw < rg*0.1: return "dragonfly_doji"   # bullish
+        if uw > rg*0.6 and lw < rg*0.1: return "gravestone_doji"  # bearish
+        return "doji"
+    # 2) Two-candle engulfing
     if c2 < o2 and c1 > o1 and c1 > o2 and o1 < c2: return "bull_engulf"
     if c2 > o2 and c1 < o1 and c1 < o2 and o1 > c2: return "bear_engulf"
-    if lw > b1*2 and uw < b1*0.5 and b1/rg < 0.4: return "hammer"
-    if uw > b1*2 and lw < b1*0.5 and b1/rg < 0.4: return "shooting_star"
-    if b1/rg < 0.1: return "doji"
+    # 3) Hammer / Hanging man — long LOWER wick (color decides direction)
+    if lw > b1*2 and uw < b1*0.5 and b1/rg < 0.4:
+        return "hammer" if c1 >= o1 else "hanging_man"
+    # 4) Shooting star / Inverted hammer — long UPPER wick (color decides direction)
+    if uw > b1*2 and lw < b1*0.5 and b1/rg < 0.4:
+        return "inverted_hammer" if c1 >= o1 else "shooting_star"
     return "none"
 
 def fetch_ohlc(symbol, resolution, limit=250):
@@ -284,8 +294,10 @@ def analyze_signal(symbol, tf_key="1h"):
     if struct == "uptrend": bull += 10; pat_bull += 10; rb.append("ساختار HH/HL")
     elif struct == "downtrend": bear += 10; pat_bear += 10; rr.append("ساختار LH/LL")
 
-    if pat in ("bull_engulf", "hammer"): bull += 5; pat_bull += 5; rb.append(f"الگوی {pat}")
-    elif pat in ("bear_engulf", "shooting_star"): bear += 5; pat_bear += 5; rr.append(f"الگوی {pat}")
+    _BULL_PATS = ("bull_engulf", "hammer", "inverted_hammer", "dragonfly_doji")
+    _BEAR_PATS = ("bear_engulf", "shooting_star", "hanging_man", "gravestone_doji")
+    if pat in _BULL_PATS: bull += 5; pat_bull += 5; rb.append(f"الگوی {pat}")
+    elif pat in _BEAR_PATS: bear += 5; pat_bear += 5; rr.append(f"الگوی {pat}")
 
     if bb_pct > 95: bear += 25; mom_bear += 25; rr.append("بالای باند بالای BB (خطر پامپ)")
     elif bb_pct > 85: bear += 10; mom_bear += 10; rr.append("نزدیک باند بالا BB")
