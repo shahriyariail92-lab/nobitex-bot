@@ -386,7 +386,7 @@ def add_log(msg):
             return
         prefix = "[PAPER] " if PAPER_TRADE_MODE else ""
         line = f"[{time.strftime('%H:%M:%S')}] {prefix}{msg}"
-        state.logs = '\n'.join(([line] + (state.logs.split('\n') if state.logs else []))[:40])
+        state.logs = '\n'.join(([line] + (state.logs.split('\n') if state.logs else []))[:100])
         db.session.commit()
     except Exception:
         db.session.rollback()
@@ -1670,6 +1670,8 @@ def btc_reversal_step(state):
         send_bale(f"✅ BTC_REVERSAL LONG باز شد | ورود: {round(entry,2)} | SL: {round(sl,2)} | TP: {round(tp,2)}")
 
 
+_auto_regime_last = {"regime": None, "ts": 0}
+
 def auto_regime_step(state):
     if btc_swing_engine is None or btc_reversal_engine is None:
         return
@@ -1683,6 +1685,16 @@ def auto_regime_step(state):
             add_log(f"⚠️ auto_regime: orphan position (engine={engine!r}) - not managed")
         return
     regime, _ = btc_swing_engine.get_btc_daily_regime()
+    # 🆕 2C-1b: log regime (rate-limited to 30min or on change)
+    _now = time.time()
+    if (regime != _auto_regime_last.get("regime")
+            or _now - _auto_regime_last.get("ts", 0) > 1800):
+        if regime not in ("up", "down"):
+            add_log(f"⏸ auto_regime: waiting (regime={regime})")
+        else:
+            add_log(f"🎯 auto_regime: active (regime={regime})")
+        _auto_regime_last["regime"] = regime
+        _auto_regime_last["ts"] = _now
     if regime == "up":
         btc_swing_step(state)
     elif regime == "down":
@@ -2123,7 +2135,12 @@ def get_status():
     s = get_state()
     if s is None:
         return jsonify({"is_active": False, "in_position": False, "error": "db_unavailable", "paper_mode": PAPER_TRADE_MODE, "logs": []})
+    try:
+        _btc_regime, _ = btc_swing_engine.get_btc_daily_regime() if btc_swing_engine else ("unknown", {})
+    except Exception:
+        _btc_regime = "unknown"
     return jsonify({
+        "btc_regime": _btc_regime,
         "is_active": s.is_active, "in_position": s.in_position, "position_type": s.position_type,
         "entry_price": s.entry_price, "stop_loss": s.stop_loss, "take_profit": s.take_profit,
         "position_size": s.position_size, "active_symbol": s.active_symbol,
@@ -4044,3 +4061,5 @@ def ensure_threads():
 if __name__ == '__main__':
     init_background_threads()
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)), threaded=True)
+
+# Phase 2C-1b END

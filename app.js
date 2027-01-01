@@ -364,6 +364,20 @@ function fetchRobotLogs(){
         const pp=document.getElementById('position-panel'), ss=document.getElementById('robot-symbol'), st=document.getElementById('robot-strategy'), rb=document.getElementById('reset-breaker-btn');
         if(t && d.is_active!==t.checked) t.checked=d.is_active;
         if(b){ b.className=d.is_active?'badge online':'badge offline'; b.innerText=d.is_active?'فعال':'خاموش'; }
+        // 2C-1b: show BTC regime inline
+        try {
+            let regimeEl = document.getElementById('robot-regime-inline');
+            if (!regimeEl && b && b.parentNode) {
+                regimeEl = document.createElement('span');
+                regimeEl.id = 'robot-regime-inline';
+                regimeEl.style.cssText = 'font-size:11px; color:#94A3B8; margin-right:6px;';
+                b.parentNode.insertBefore(regimeEl, b);
+            }
+            if (regimeEl && d.btc_regime) {
+                const map = {up:'🟢 صعودی', down:'🔴 نزولی', neutral:'🟡 خنثی', unknown:'⚪ نامشخص'};
+                regimeEl.innerText = 'BTC: ' + (map[d.btc_regime] || d.btc_regime);
+            }
+        } catch(e) {}
         if(d.daily_pnl<=-3.0 || d.consecutive_losses>=3){ if(b){ b.className='badge offline'; b.innerText='⛔ ترمز اضطراری'; b.style.color='#EF4444'; b.style.borderColor='#EF4444'; } if(rb) rb.style.display='block'; }
         else { if(b){ b.style.color=''; b.style.borderColor=''; } if(rb) rb.style.display='none'; }
         if(ss && d.active_symbol && ss.value!==d.active_symbol) ss.value=d.active_symbol;
