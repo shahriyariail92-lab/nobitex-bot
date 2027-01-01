@@ -1,0 +1,17 @@
+[Unit]
+Description=Technicalist Pro Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/nobitex-bot
+ExecStart=/root/nobitex-bot/venv/bin/python3 -u /root/nobitex-bot/app.py
+Restart=always
+RestartSec=5
+StandardOutput=append:/root/nobitex-bot/bot.log
+StandardError=append:/root/nobitex-bot/bot.log
+
+[Install]
+WantedBy=multi-user.target
