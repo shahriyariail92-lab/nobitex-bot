@@ -1461,10 +1461,14 @@ def btc_swing_step(state):
 
     # ========== SCAN FOR NEW SIGNAL ==========
     if time.time() - state.last_trade_time < 86400:
+        _rem = 86400 - (time.time() - state.last_trade_time)
+        _log_swing_state("cooldown", f"⏸ BTC_SWING: cooldown ({int(_rem/60)}m left)")
         return
 
     setup, reason = btc_swing_engine.evaluate_signal(closed)
     if not setup:
+        _fa = _SWING_REASON_FA.get(reason, reason)
+        _log_swing_state(reason, f"⏸ BTC_SWING: {_fa} [{reason}]")
         return
 
     entry = cur_price
@@ -1610,10 +1614,14 @@ def btc_reversal_step(state):
         return
 
     if time.time() - state.last_trade_time < 86400:
+        _rem = 86400 - (time.time() - state.last_trade_time)
+        _log_rev_state("cooldown", f"⏸ BTC_REVERSAL: cooldown ({int(_rem/60)}m left)")
         return
 
     setup, reason = btc_reversal_engine.evaluate_reversal_signal(closed)
     if not setup:
+        _fa = _REV_REASON_FA.get(reason, reason)
+        _log_rev_state(reason, f"⏸ BTC_REVERSAL: {_fa} [{reason}]")
         return
 
     entry = cur_price
@@ -4022,6 +4030,71 @@ def analytics_attribution():
 # ═══════════════════════════════════════
 
 
+
+
+# ═══════════════════════════════════════
+# 🆕 Phase 2C-2: BTC Reversal + Swing Logging
+# ═══════════════════════════════════════
+_btc_reversal_last = {"reason": None, "ts": 0}
+_btc_swing_last = {"reason": None, "ts": 0}
+
+_REV_REASON_FA = {
+    "not_enough_bars": "داده کافی نیست",
+    "no_ema": "EMA محاسبه نشد",
+    "ema50_above_200": "EMA50 بالای EMA200 (رژیم نزولی نیست)",
+    "not_downtrend": "قیمت بالای EMA200×0.98 (خارج از روند نزولی)",
+    "not_near_low": "قیمت نزدیک کف ۶۰ روزه نیست",
+    "no_capitulation": "کندل تسلیم (Capitulation) در ۴۵ روز اخیر نبوده",
+    "too_soon": "پایه هنوز شکل نگرفته",
+    "base_broken": "کف پایه شکسته شده",
+    "close_broke_cap_low": "کلوز زیر کف تسلیم",
+    "vol_not_declining": "حجم در حال کاهش نیست",
+    "no_base": "پایه‌ای دیده نشد",
+    "no_bos": "هنوز BOS (شکست سقف پایه) رخ نداده",
+    "below_ema10": "قیمت زیر EMA10",
+    "bos_vol_low": "حجم BOS کافی نیست",
+    "no_atr": "ATR محاسبه نشد",
+    "bad_risk": "ریسک نامعتبر",
+    "sl_too_wide": "SL خیلی پهن (> 2.5 ATR)",
+    "passed": "✅ عبور از فیلترها",
+}
+
+_SWING_REASON_FA = {
+    "not_enough_bars": "داده کافی نیست",
+    "no_ema": "EMA محاسبه نشد",
+    "macro_trend": "فیلتر روند کلان (EMA50 / EMA200)",
+    "no_atr": "ATR محاسبه نشد",
+    "no_pullback": "پولبک به EMA20/50 رخ نداده",
+    "no_confirmation": "کندل تاییدکننده نیست",
+    "rsi_overbought": "RSI اشباع خرید (>72)",
+    "bad_risk": "ریسک نامعتبر",
+}
+
+
+def _log_rev_state(key, msg, rate_secs=1800):
+    now = time.time()
+    changed = (key != _btc_reversal_last.get("reason"))
+    stale = (now - _btc_reversal_last.get("ts", 0)) > rate_secs
+    if changed or stale:
+        add_log(msg)
+        _btc_reversal_last["reason"] = key
+        _btc_reversal_last["ts"] = now
+
+
+def _log_swing_state(key, msg, rate_secs=1800):
+    now = time.time()
+    changed = (key != _btc_swing_last.get("reason"))
+    stale = (now - _btc_swing_last.get("ts", 0)) > rate_secs
+    if changed or stale:
+        add_log(msg)
+        _btc_swing_last["reason"] = key
+        _btc_swing_last["ts"] = now
+
+# ═══════════════════════════════════════
+# Phase 2C-2 END
+# ═══════════════════════════════════════
+
+
 # ================= Bootstrap =================
 threads_lock = threading.Lock()
 threads_started = False
@@ -4063,3 +4136,5 @@ if __name__ == '__main__':
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)), threaded=True)
 
 # Phase 2C-1b END
+
+# Phase 2C-2 END
