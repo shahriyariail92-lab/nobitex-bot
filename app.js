@@ -1589,6 +1589,8 @@ function renderLearnAnalysis(d) {
             <div style="font-size:11px; color:#94A3B8;">اطمینان: ${Number(d.confidence || 0).toFixed(0)}% · امتیاز خالص: ${d.net_score}</div>
             <div style="font-size:10px; color:#64748B; margin-top:4px;">امتیاز صعودی: ${d.bull_score} | امتیاز نزولی: ${d.bear_score}</div>
         </div>
+        ${d.candles_15m ? `<div class="glass-card" style="border-right:3px solid #06B6D4;"><div style="font-size:12px;color:#06B6D4;font-weight:bold;margin-bottom:6px;">🕯 کندل‌های واقعی ۱۵ دقیقه (آخرین ${d.candles_15m.length} کندل)</div>${renderCandleSvg(d.candles_15m, d.detected_pattern)}<div style="font-size:10px;color:#94A3B8;margin-top:6px;">الگوی شناسایی‌شده روی آخرین کندل: <b>${d.detected_pattern || 'none'}</b></div></div>` : ''}
+        ${patternGuideHtml(d.detected_pattern)}
         ${lvHtml}
         ${mtfHtml}
         <div style="margin:12px 0 8px 0; font-weight:bold; color:#06B6D4; font-size:13px;">📊 تحلیل کامل هر شاخص (برای جزئیات کلیک کن)</div>
@@ -1721,3 +1723,67 @@ async function fetchAttribution() {
     else document.addEventListener('DOMContentLoaded', updateBanner);
 })();
 // === END OFFLINE BANNER ===
+
+
+// === CANDLE VISUALS ===
+function renderCandleSvg(candles, detected) {
+    if (!candles || !candles.length) return '';
+    const W = 360, H = 150, pad = 12;
+    const highs = candles.map(c => c.h);
+    const lows = candles.map(c => c.l);
+    const maxP = Math.max(...highs), minP = Math.min(...lows);
+    const range = (maxP - minP) || 1;
+    const step = (W - 2 * pad) / candles.length;
+    const cw = Math.max(4, step * 0.6);
+
+    const y = p => pad + (maxP - p) / range * (H - 2 * pad);
+    let parts = [];
+    candles.forEach((c, i) => {
+        const cx = pad + i * step + step / 2;
+        const up = c.c >= c.o;
+        const col = up ? '#10B981' : '#EF4444';
+        const bodyTop = y(Math.max(c.o, c.c));
+        const bodyBot = y(Math.min(c.o, c.c));
+        const bodyH = Math.max(1.5, bodyBot - bodyTop);
+        const isLast = i === candles.length - 1;
+        parts.push(`<line x1="${cx}" y1="${y(c.h)}" x2="${cx}" y2="${y(c.l)}" stroke="${col}" stroke-width="1"/>`);
+        parts.push(`<rect x="${cx - cw/2}" y="${bodyTop}" width="${cw}" height="${bodyH}" fill="${col}" opacity="${isLast ? 1 : 0.85}"/>`);
+        if (isLast && detected && detected !== 'none') {
+            parts.push(`<circle cx="${cx}" cy="${y(c.h) - 6}" r="3" fill="#A78BFA"/>`);
+        }
+    });
+    return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:rgba(15,23,42,0.6);border-radius:10px;">${parts.join('')}</svg>`;
+}
+
+function patternGuideHtml(detected) {
+    const patterns = [
+        { key:'hammer', title:'🔨 چکش (Hammer)', bias:'صعودی', color:'#10B981',
+          svg:'<path d="M50 15 v25" stroke="#CBD5E1"/><rect x="42" y="25" width="16" height="14" fill="#10B981"/><path d="M50 39 v30" stroke="#10B981" stroke-width="2"/>',
+          desc:'سایه پایین بلند ≥ ۲× بدنه؛ در حمایت = احتمال برگشت صعودی. SL زیر سایه پایین.' },
+        { key:'bull_eng', title:'🟢 پوشای صعودی (Bullish Engulfing)', bias:'صعودی', color:'#10B981',
+          svg:'<rect x="28" y="35" width="16" height="30" fill="#EF4444"/><rect x="54" y="25" width="18" height="55" fill="#10B981"/>',
+          desc:'کندل سبز دوم کل بدنه کندل قرمز اول را بلعید. ورود: شکست سقف کندل دوم.' },
+        { key:'bear_eng', title:'🔴 پوشای نزولی (Bearish Engulfing)', bias:'نزولی', color:'#EF4444',
+          svg:'<rect x="28" y="25" width="16" height="30" fill="#10B981"/><rect x="54" y="30" width="18" height="55" fill="#EF4444"/>',
+          desc:'کندل قرمز دوم بدنه سبز اول را بلعید؛ در مقاومت = هشدار ریزش/خروج.' },
+        { key:'shooting_star', title:'⭐ ستاره ثاقب (Shooting Star)', bias:'نزولی', color:'#EF4444',
+          svg:'<path d="M50 15 v30" stroke="#EF4444" stroke-width="2"/><rect x="42" y="45" width="16" height="10" fill="#EF4444"/><path d="M50 55 v8" stroke="#CBD5E1"/>',
+          desc:'سایه بالای بلند ≥ ۲× بدنه؛ در مقاومت = رد شدن قیمت و احتمال نزول.' },
+        { key:'doji', title:'❓ دوجی (Doji)', bias:'خنثی', color:'#F59E0B',
+          svg:'<path d="M50 15 v70" stroke="#CBD5E1"/><line x1="35" y1="50" x2="65" y2="50" stroke="#F59E0B" stroke-width="2"/>',
+          desc:'بدنه تقریباً صفر؛ بی‌تصمیمی. فقط با تأیید کندل بعدی معامله شود.' }
+    ];
+    let cards = patterns.map(p => {
+        const active = detected === p.key;
+        return `<div style="flex:1;min-width:150px;padding:10px;border-radius:10px;border:1.5px solid ${active ? p.color : '#334155'};background:${active ? p.color + '18' : 'rgba(15,23,42,0.5)'};">
+            <div style="font-size:12px;font-weight:bold;color:${p.color};">${p.title} ${active ? ' ✅ شناسایی شد' : ''}</div>
+            <svg viewBox="0 0 100 100" style="width:100%;max-width:110px;height:100px;display:block;margin:6px auto;">${p.svg}</svg>
+            <div style="font-size:10px;color:#CBD5E1;line-height:1.7;">${p.desc}</div>
+        </div>`;
+    }).join('');
+    return `<div class="glass-card" style="border-right:3px solid #F59E0B;">
+        <div style="font-size:13px;font-weight:bold;color:#F59E0B;margin-bottom:8px;">🕯 راهنمای بصری الگوهای کندلی (تایم‌فریم ۱۵ دقیقه)</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">${cards}</div>
+    </div>`;
+}
+// === END CANDLE VISUALS ===

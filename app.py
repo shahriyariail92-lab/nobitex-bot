@@ -747,12 +747,22 @@ def detect_candle_pattern(symbol, resolution=15):
     if rng1 == 0:
         return "none"
     lw = min(c1, o1) - l1
+    uw = h1 - max(c1, o1)
+    # پوشای صعودی
     if c2 < o2 and c1 > o1 and c1 > o2 and o1 < c2:
         return "bull_eng"
-    if lw > body1 * 2 and body1 / rng1 < 0.4:
-        return "hammer"
+    # پوشای نزولی
     if c2 > o2 and c1 < o1 and c1 < o2 and o1 > c2:
         return "bear_eng"
+    # چکش: بدنه کوچک، سایه پایین بلند، سایه بالا کوچک، ترجیحاً سبز
+    if lw > body1 * 2 and uw < body1 * 0.8 and body1 / rng1 < 0.4 and c1 >= o1:
+        return "hammer"
+    # ستاره ثاقب
+    if uw > body1 * 2 and lw < body1 * 0.5 and body1 / rng1 < 0.4 and c1 <= o1:
+        return "shooting_star"
+    # دوجی
+    if body1 / rng1 < 0.1:
+        return "doji"
     return "none"
 
 
@@ -3735,7 +3745,23 @@ def learn_analyze(symbol):
             _btc_reg, _ = btc_swing_engine.get_btc_daily_regime() if btc_swing_engine else ("unknown", {})
         except Exception:
             _btc_reg = "unknown"
+        try:
+            _o15 = get_ohlc_data(sym, 15, 30)
+            _candles = []
+            if _o15 and _o15.get("close"):
+                for _i in range(max(0, len(_o15["close"]) - 15), len(_o15["close"])):
+                    _candles.append({
+                        "t": _o15.get("t", [0]*len(_o15["close"]))[_i] if _o15.get("t") else 0,
+                        "o": round(_o15["open"][_i], 8),
+                        "h": round(_o15["high"][_i], 8),
+                        "l": round(_o15["low"][_i], 8),
+                        "c": round(_o15["close"][_i], 8),
+                    })
+        except Exception:
+            _candles = []
         return jsonify({
+            "candles_15m": _candles,
+            "detected_pattern": ind.get("candle_pattern", "none"),
             "confluence_score": _conf,
             "btc_regime": _btc_reg,
             "symbol": sym,
@@ -4181,3 +4207,5 @@ if __name__ == '__main__':
 # Phase 2C-1b END
 
 # Phase 2C-2 END
+
+# Phase 2C-3 END
