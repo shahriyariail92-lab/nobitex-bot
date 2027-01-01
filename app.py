@@ -3759,8 +3759,24 @@ def learn_analyze(symbol):
                     })
         except Exception:
             _candles = []
+        # 2C-4: full pattern library on 15m
+        _2024_patterns_all = {}
+        _2024_primary = "none"
+        try:
+            from candle_patterns import detect_all as _detect_2024
+            _co = [x["o"] for x in _candles]
+            _ch = [x["h"] for x in _candles]
+            _cl = [x["l"] for x in _candles]
+            _cc = [x["c"] for x in _candles]
+            _2024_patterns_all = _detect_2024(_co, _ch, _cl, _cc)
+            if _2024_patterns_all:
+                _2024_primary = max(_2024_patterns_all.items(), key=lambda x: x[1]["confidence"])[0]
+        except Exception as _e:
+            print(f"2c4 patterns err: {_e}", flush=True)
         return jsonify({
             "candles_15m": _candles,
+            "patterns_all_15m": _2024_patterns_all,
+            "detected_pattern_15m": _2024_primary,
             "detected_pattern": ind.get("candle_pattern", "none"),
             "confluence_score": _conf,
             "btc_regime": _btc_reg,
