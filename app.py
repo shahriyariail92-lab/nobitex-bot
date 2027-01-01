@@ -3759,20 +3759,30 @@ def learn_analyze(symbol):
                     })
         except Exception:
             _candles = []
-        # 2C-4: full pattern library on 15m
+        # 2C-4c: filter zero-range (placeholder) candles before detection
+        _clean_candles = [x for x in _candles if (x.get("h", 0) > x.get("l", 0))]
         _2024_patterns_all = {}
         _2024_primary = "none"
         try:
             from candle_patterns import detect_all as _detect_2024
-            _co = [x["o"] for x in _candles]
-            _ch = [x["h"] for x in _candles]
-            _cl = [x["l"] for x in _candles]
-            _cc = [x["c"] for x in _candles]
-            _2024_patterns_all = _detect_2024(_co, _ch, _cl, _cc)
-            if _2024_patterns_all:
-                _2024_primary = max(_2024_patterns_all.items(), key=lambda x: x[1]["confidence"])[0]
+            if len(_clean_candles) >= 3:
+                _co = [x["o"] for x in _clean_candles]
+                _ch = [x["h"] for x in _clean_candles]
+                _cl = [x["l"] for x in _clean_candles]
+                _cc = [x["c"] for x in _clean_candles]
+                _2024_patterns_all = _detect_2024(_co, _ch, _cl, _cc)
+                if _2024_patterns_all:
+                    _2024_primary = max(_2024_patterns_all.items(), key=lambda x: x[1]["confidence"])[0]
         except Exception as _e:
             print(f"2c4 patterns err: {_e}", flush=True)
+            _2024_patterns_all = {}
+            _2024_primary = "none"
+        # defensive: ensure string, never None
+        if not isinstance(_2024_primary, str):
+            _2024_primary = "none"
+        # 2C-4c: drop trailing zero-range candles from chart too
+        while _candles and _candles[-1].get("h", 0) <= _candles[-1].get("l", 0):
+            _candles.pop()
         return jsonify({
             "candles_15m": _candles,
             "patterns_all_15m": _2024_patterns_all,
