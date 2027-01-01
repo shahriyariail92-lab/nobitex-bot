@@ -1600,6 +1600,36 @@ function renderLearnAnalysis(d) {
             <div style="font-size:12px; color:#CBD5E1; line-height:1.9;">${d.next_steps || ''}</div>
         </div>
     `;
+    
+    // 🆕 2D-2: Confluence Score badge + Downtrend Tips
+    try {
+        if (d.confluence_score !== undefined && !container.querySelector('.confluence-badge')) {
+            const cs = d.confluence_score;
+            const cColor = cs >= 75 ? '#10B981' : cs >= 50 ? '#F59E0B' : '#EF4444';
+            const cLabel = cs >= 75 ? 'اجماع قوی' : cs >= 50 ? 'اجماع متوسط' : 'اجماع ضعیف';
+            const badge = document.createElement('div');
+            badge.className = 'confluence-badge glass-card';
+            badge.style.cssText = `border-right:3px solid ${cColor}; margin-bottom:10px; text-align:center;`;
+            badge.innerHTML = `<div style="font-size:11px; color:#94A3B8;">🎯 هم‌سویی ۴ تایم‌فریم (Confluence)</div>
+                <div style="font-size:22px; font-weight:bold; color:${cColor}; margin:4px 0;">${cs}%</div>
+                <div style="font-size:10px; color:${cColor};">${cLabel}</div>`;
+            container.insertBefore(badge, container.firstChild);
+        }
+        if (d.btc_regime === 'down' && !container.querySelector('.downtrend-tips')) {
+            const tips = document.createElement('div');
+            tips.className = 'downtrend-tips glass-card';
+            tips.style.cssText = 'border-right:3px solid #EF4444; background:rgba(239,68,68,0.06); margin-bottom:10px;';
+            tips.innerHTML = `<div style="font-weight:bold; color:#EF4444; margin-bottom:8px;">🐻 نکات معامله در رژیم نزولی</div>
+                <div style="font-size:12px; color:#CBD5E1; line-height:1.9;">
+                    <div>• شکار کف (Wyckoff) نیاز به <b>تسلیم + پایه + BOS</b> دارد</div>
+                    <div>• بدون تسلیم کامل، هر خرید خطرناک است</div>
+                    <div>• در اسپات فقط با حجم کوچک و SL نزدیک</div>
+                    <div>• شورت فقط با تایید قوی و R:R بالا</div>
+                    <div>• <b>صبر</b> = بهترین ابزار در این رژیم</div>
+                </div>`;
+            container.appendChild(tips);
+        }
+    } catch(e) { console.warn('learn modal extras:', e); }
 }
 // === END LEARN ACADEMY ===
 
@@ -1665,3 +1695,29 @@ async function fetchAttribution() {
   }
 }
 // === END PHASE 2C-1 ATTRIBUTION ===
+
+
+// === OFFLINE BANNER (Phase 2D-1) ===
+(function(){
+    function updateBanner(){
+        let banner = document.getElementById('offline-banner');
+        if (!navigator.onLine) {
+            if (!banner) {
+                banner = document.createElement('div');
+                banner.id = 'offline-banner';
+                banner.style.cssText = 'position:fixed;top:0;left:0;right:0;background:#F59E0B;color:#000;padding:8px;text-align:center;font-size:12px;font-weight:bold;z-index:99999;direction:rtl;box-shadow:0 2px 8px rgba(0,0,0,0.4);';
+                banner.innerText = '⚠️ آفلاین — نمایش آخرین داده‌های ذخیره شده';
+                if (document.body) document.body.appendChild(banner);
+            }
+            banner.style.display = 'block';
+        } else if (banner) {
+            banner.style.display = 'none';
+        }
+    }
+    window.addEventListener('online', updateBanner);
+    window.addEventListener('offline', updateBanner);
+    window.addEventListener('pageshow', updateBanner);
+    if (document.readyState !== 'loading') updateBanner();
+    else document.addEventListener('DOMContentLoaded', updateBanner);
+})();
+// === END OFFLINE BANNER ===

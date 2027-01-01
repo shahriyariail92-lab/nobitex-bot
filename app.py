@@ -1621,7 +1621,7 @@ def btc_reversal_step(state):
     setup, reason = btc_reversal_engine.evaluate_reversal_signal(closed)
     if not setup:
         _fa = _REV_REASON_FA.get(reason, reason)
-        _log_rev_state(reason, f"⏸ BTC_REVERSAL: {_fa} [{reason}]")
+        _log_rev_state(reason, f"⏸ BTC_REVERSAL: {_fa} [{reason}] @ ${round(cur_price, 0) if cur_price else 0}")
         return
 
     entry = cur_price
@@ -3546,6 +3546,35 @@ def journal_update_meta(tid):
 # 🎓 Learn Academy — Educational Analysis
 # ═══════════════════════════════════════
 @app.route('/learn/analyze/<symbol>', methods=['GET'])
+
+
+def _compute_confluence(mtf_data):
+    """Phase 2D-2: weighted alignment of 4 timeframes 0-100."""
+    try:
+        weights = {'short_15m': 0.15, 'medium_1h': 0.25, 'long_4h': 0.35, 'macro_1d': 0.25}
+        tfs = mtf_data.get('timeframes', {}) if isinstance(mtf_data, dict) else {}
+        dirs = []
+        for key, w in weights.items():
+            tf = tfs.get(key)
+            if not tf:
+                continue
+            sig = tf.get('signal', '') or ''
+            if not sig:
+                continue
+            d = 1 if sig.startswith('BUY') else (-1 if sig.startswith('SELL') else 0)
+            net = tf.get('net_score', 0) or 0
+            strength = min(1.0, abs(net) / 60.0)
+            dirs.append((d, w, strength))
+        if not dirs:
+            return 0
+        total_w = sum(w for _, w, _ in dirs)
+        wsum = sum(d * w * s for d, w, s in dirs)
+        return int(abs(wsum) / total_w * 100) if total_w > 0 else 0
+    except Exception as e:
+        print(f"confluence err: {e}", flush=True)
+        return 0
+
+
 def learn_analyze(symbol):
     if not SIGNALS_ENGINE_AVAILABLE:
         return jsonify({"error": "signals_engine not loaded"}), 500
@@ -3699,7 +3728,17 @@ def learn_analyze(symbol):
         elif overall.startswith("SELL"): ns = "🟠 ستاپ فروش ضعیف. اقدام فعال توصیه نمی‌شود."
         else: ns = "⏸ ستاپ خنثی. منتظر بمان. ورود در بی‌جهتی = ضرر کارمزد."
 
+        try:
+            _conf = _compute_confluence(mtf)
+        except Exception:
+            _conf = 0
+        try:
+            _btc_reg, _ = btc_swing_engine.get_btc_daily_regime() if btc_swing_engine else ("unknown", {})
+        except Exception:
+            _btc_reg = "unknown"
         return jsonify({
+            "confluence_score": _conf,
+            "btc_regime": _btc_reg,
             "symbol": sym,
             "current_price": cur,
             "overall": overall,
@@ -3987,6 +4026,10 @@ def analytics_attribution():
         worst = min(trades, key=lambda x: x.pnl_percent or 0)
 
         # Resilience snapshot
+        try:
+            _attr_regime, _ = btc_swing_engine.get_btc_daily_regime() if btc_swing_engine else ("unknown", {})
+        except Exception:
+            _attr_regime = "unknown"
         res_status = {}
         try:
             price, age, stale = get_price_with_staleness("BTCUSDT")
@@ -4000,6 +4043,7 @@ def analytics_attribution():
                 "pause_remain_min": prem,
                 "dd_multiplier": get_drawdown_multiplier(),
                 "vol_multiplier_btc": get_volatility_multiplier("BTCUSDT"),
+                "btc_regime": _attr_regime,
             }
         except Exception as e:
             res_status = {"error": str(e)}
