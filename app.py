@@ -3786,7 +3786,7 @@ def learn_analyze(symbol):
         return jsonify({
             "candles_15m": _candles,
             "patterns_all_15m": _2024_patterns_all,
-            "detected_pattern_15m": _2024_primary,
+            "detected_pattern_15m": (_2024_primary if isinstance(_2024_primary, str) else "none"),
             "detected_pattern": ind.get("candle_pattern", "none"),
             "confluence_score": _conf,
             "btc_regime": _btc_reg,
